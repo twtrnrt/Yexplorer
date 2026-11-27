@@ -1173,23 +1173,24 @@ void FileListView::SetResult(std::shared_ptr<shell::EnumerateResult> result)
         FinishTileRename(false);
     }
 
-    // 刷新前先记住"用户看到的状态"：选中了哪些、滚动到哪一行
-    std::vector<std::wstring> selectedNames;
-    std::wstring              topName;
+    // 刷新前先记住"用户看到的状态"：选中了哪些、滚动到哪一行。
+    // 按完整路径记，同名文件（不同扩展名 / 副本重名）不会认错。
+    std::vector<std::wstring> selectedPaths;
+    std::wstring              topPath;
 
     if (m_result != nullptr)
     {
         int topIndex = ListView_GetTopIndex(m_hWnd);
         if (topIndex >= 0 && topIndex < static_cast<int>(m_result->entries.size()))
         {
-            topName = m_result->entries[static_cast<size_t>(topIndex)].name;
+            topPath = m_result->entries[static_cast<size_t>(topIndex)].fullPath;
         }
 
         for (size_t i = 0; i < m_result->entries.size(); ++i)
         {
             if ((ListView_GetItemState(m_hWnd, static_cast<int>(i), LVIS_SELECTED) & LVIS_SELECTED) != 0)
             {
-                selectedNames.push_back(m_result->entries[i].name);
+                selectedPaths.push_back(m_result->entries[i].fullPath);
             }
         }
     }
@@ -1209,7 +1210,7 @@ void FileListView::SetResult(std::shared_ptr<shell::EnumerateResult> result)
     // LVSICF_NOSCROLL：行数变少时不强制把滚动条拉回顶部
     ListView_SetItemCountEx(m_hWnd, itemCount, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
 
-    RestoreSelectionAndScroll(selectedNames, topName);
+    RestoreSelectionAndScroll(selectedPaths, topPath);
 
     // erase = FALSE：不擦背景再重画，避免整片闪白
     ::InvalidateRect(m_hWnd, nullptr, FALSE);
@@ -1242,21 +1243,21 @@ void FileListView::MergeResult(std::shared_ptr<shell::EnumerateResult> result)
         return;
     }
 
-    // 记住用户状态
-    std::vector<std::wstring> selectedNames;
-    std::wstring              topName;
+    // 记住用户状态（按完整路径，口径与 SetResult 一致）
+    std::vector<std::wstring> selectedPaths;
+    std::wstring              topPath;
 
     int topIndex = ListView_GetTopIndex(m_hWnd);
     if (topIndex >= 0 && topIndex < static_cast<int>(m_result->entries.size()))
     {
-        topName = m_result->entries[static_cast<size_t>(topIndex)].name;
+        topPath = m_result->entries[static_cast<size_t>(topIndex)].fullPath;
     }
 
     for (size_t i = 0; i < m_result->entries.size(); ++i)
     {
         if ((ListView_GetItemState(m_hWnd, static_cast<int>(i), LVIS_SELECTED) & LVIS_SELECTED) != 0)
         {
-            selectedNames.push_back(m_result->entries[i].name);
+            selectedPaths.push_back(m_result->entries[i].fullPath);
         }
     }
 
@@ -1311,7 +1312,7 @@ void FileListView::MergeResult(std::shared_ptr<shell::EnumerateResult> result)
     int newCount = static_cast<int>(m_result->entries.size());
     ListView_SetItemCountEx(m_hWnd, newCount, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
 
-    RestoreSelectionAndScroll(selectedNames, topName);
+    RestoreSelectionAndScroll(selectedPaths, topPath);
 
     // 只重画从第一个变化处往下的行：上面的内容没变，不碰
     if (common < static_cast<size_t>(newCount))
@@ -1391,8 +1392,8 @@ void FileListView::ApplyOverlayIndices(const std::wstring& path,
 // 还原选中 / 滚动位置
 // ============================================================================
 
-void FileListView::RestoreSelectionAndScroll(const std::vector<std::wstring>& selectedNames,
-                                             const std::wstring&              topName)
+void FileListView::RestoreSelectionAndScroll(const std::vector<std::wstring>& selectedPaths,
+                                             const std::wstring&              topPath)
 {
     if (m_result == nullptr)
     {
@@ -1407,12 +1408,12 @@ void FileListView::RestoreSelectionAndScroll(const std::vector<std::wstring>& se
     ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(-1),
                    reinterpret_cast<LPARAM>(&clearItem));
 
-    // 恢复选中（按名字找，因为增减之后行号会变）
-    for (const auto& name : selectedNames)
+    // 恢复选中（按完整路径找，条目增减 / 重排之后行号会变，路径唯一不重名认错）
+    for (const auto& path : selectedPaths)
     {
         for (size_t i = 0; i < m_result->entries.size(); ++i)
         {
-            if (m_result->entries[i].name == name)
+            if (::_wcsicmp(m_result->entries[i].fullPath.c_str(), path.c_str()) == 0)
             {
                 LVITEMW item = {};
                 item.stateMask = LVIS_SELECTED;
@@ -1425,11 +1426,11 @@ void FileListView::RestoreSelectionAndScroll(const std::vector<std::wstring>& se
     }
 
     // 恢复滚动位置（尽量让原来顶部那一行还在顶部附近）
-    if (!topName.empty())
+    if (!topPath.empty())
     {
         for (size_t i = 0; i < m_result->entries.size(); ++i)
         {
-            if (m_result->entries[i].name == topName)
+            if (::_wcsicmp(m_result->entries[i].fullPath.c_str(), topPath.c_str()) == 0)
             {
                 ListView_EnsureVisible(m_hWnd, static_cast<int>(i), FALSE);
                 break;

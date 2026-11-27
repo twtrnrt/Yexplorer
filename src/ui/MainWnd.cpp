@@ -6721,6 +6721,11 @@ void MainWindow::SetSortAscending(bool ascending)
 // 按当前 m_sortColumn / m_sortAscending 重排数据，刷新表头箭头和整表，记日志
 void MainWindow::ApplySortState()
 {
+    // 排序前先按完整路径记下选中项和顶部行。数据紧接着就要重排，
+    // 等 SetResult 内部再按旧行号保存就会错配：高亮粘在原来的行上，不跟文件走。
+    const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
+    const std::wstring              topPath       = m_fileListView.GetTopItemPath();
+
     SortEntries();
 
     std::shared_ptr<shell::EnumerateResult> result = CurrentResult();
@@ -6728,8 +6733,15 @@ void MainWindow::ApplySortState()
 
     // 排序只改了「谁排第几」，条目数量一个没变，增量更新（MergeResult）看不出任何变化，
     // 结果就是列表还显示旧顺序，非得鼠标划过才重画。这里必须整表重设一遍。
-    // SetResult 内部会自己记住选中项和滚动位置，再按名字恢复，所以排序后选中不会乱跳。
     m_fileListView.SetResult(result);
+
+    // SetResult 内部那次恢复是按重排后的数据配的，这里再按完整路径纠正一遍：
+    // 选中跟文件走到新位置，原来顶部那一行尽量还留在可视区。
+    m_fileListView.SelectPaths(selectedPaths);
+    if (!topPath.empty())
+    {
+        m_fileListView.EnsureVisiblePath(topPath);
+    }
 
     // 记一笔，方便验证点了表头到底有没有生效
     if (result != nullptr)
@@ -7081,12 +7093,14 @@ void MainWindow::DoRename(size_t index, const std::wstring& newName)
                               ? std::wstring()
                               : oldPath.substr(0, slash + 1);
 
+        std::wstring newPath;
         for (auto& entry : result->entries)
         {
             if (_wcsicmp(entry.fullPath.c_str(), oldPath.c_str()) == 0)
             {
                 entry.name     = newName;
                 entry.fullPath = parent + newName;
+                newPath        = entry.fullPath;
                 break;
             }
         }
@@ -7094,6 +7108,14 @@ void MainWindow::DoRename(size_t index, const std::wstring& newName)
         SortEntries();
         m_fileListView.SetSortState(m_sortColumn, m_sortAscending);
         m_fileListView.SetResult(result);
+
+        // 改名后条目按新名字参与排序、可能挪到新行；按新路径把它重新选中并保持可见
+        if (!newPath.empty())
+        {
+            m_fileListView.SelectPaths({ newPath });
+            m_fileListView.EnsureVisiblePath(newPath);
+        }
+
         UpdateTitle();
         UpdateStatusBar();
     }

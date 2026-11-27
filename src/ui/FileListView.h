@@ -313,9 +313,9 @@ private:
     // 某一项是不是"正在被剪切"的（显示成半透明）
     bool IsCutPath(const std::wstring& fullPath) const;
 
-    // 刷新后把用户之前选中的、滚动的位置还原回去
-    void RestoreSelectionAndScroll(const std::vector<std::wstring>& selectedNames,
-                                   const std::wstring&              topName);
+    // 刷新后把用户之前选中的、滚动的位置还原回去（按完整路径匹配，避免同名认错）
+    void RestoreSelectionAndScroll(const std::vector<std::wstring>& selectedPaths,
+                                   const std::wstring&              topPath);
 
     // ------------------------------------------------------------------
     // 按字母跳转（和资源管理器「在视图中选择键入项」那一套一致）
