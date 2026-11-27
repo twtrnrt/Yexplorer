@@ -291,8 +291,14 @@ private:
     void RunFileOperationAsync(std::function<HRESULT()> operation);
 
     // ---- 拖放：接收别的程序拖进来的文件 ----
-    void RegisterDropTargets();      // 列表 + 左栏都注册
+    void RegisterDropTargets();      // 列表 + 左栏 + 地址栏 + 标签栏都注册
     void UnregisterDropTargets();
+
+    // 标签栏拖放：按鼠标客户区坐标更新悬停标签并起/重置延时切换定时器；
+    // 未命中标签（或不可放置）时清理悬停状态。acceptable=false 表示已离开放置区。
+    void UpdateTabDropHover(POINT ptClient, bool acceptable);
+    // 清除标签栏拖放悬停状态：停定时器、清高亮、重绘标签栏
+    void ClearTabDropHover();
 
     void PerformDropFromOutside(const std::vector<std::wstring>& sources,
                                 const std::wstring&              targetDirectory,
@@ -691,6 +697,10 @@ private:
     int                   m_tabDragIndex = -1;
     int                   m_tabDragStartX = 0;
     bool                  m_tabDragging = false;
+
+    // 拖文件到标签栏：当前悬停的标签编号（-1 = 没有）。它同时作为标签栏拖放高亮依据；
+    // 命中标签后起 300ms 定时器，到点才 ActivateTab，避免滑过误触。
+    int                   m_dropHoverTab = -1;
     std::vector<std::wstring> m_pendingSelection;
     std::wstring              m_pendingTopItem;
     std::shared_ptr<shell::EnumerateResult> m_pendingCachedResult;

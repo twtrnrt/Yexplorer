@@ -91,6 +91,10 @@ static const UINT     kFolderChangeDelayMs  = 250;
 static const UINT_PTR kIconWarmTimerId      = 2;
 static const UINT     kIconWarmDelayMs      = 1200;
 
+// 拖文件到标签栏：悬停约 300ms 后再切到那个标签，防止鼠标滑过误触
+static const UINT_PTR kDropSwitchTimerId    = 3;
+static const UINT     kDropSwitchDelayMs    = 300;
+
 // 自定义消息：选中项变了，延迟刷状态栏
 //
 // 为什么要延迟：虚拟列表（LVS_OWNERDATA）在 Shift 多选这种"一次性改一大段"的情况下，
@@ -1701,6 +1705,19 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             // 只跑一次：窗口已经显示、用户还没开始点东西的时候，把常用扩展名问一遍
             ::KillTimer(m_hWnd, kIconWarmTimerId);
             WarmUpExtensionIcons();
+            return 0;
+        }
+        if (wParam == kDropSwitchTimerId)
+        {
+            ::KillTimer(m_hWnd, kDropSwitchTimerId);
+
+            // 悬停满 300ms：切到那个标签。编号越界（拖放期间标签被关）或已是当前标签就不切。
+            if (m_dropHoverTab >= 0 &&
+                m_dropHoverTab < static_cast<int>(m_tabs.size()) &&
+                m_dropHoverTab != static_cast<int>(m_activeTab))
+            {
+                ActivateTab(static_cast<size_t>(m_dropHoverTab));
+            }
             return 0;
         }
         break;
@@ -3395,7 +3412,9 @@ void MainWindow::DrawTabBar(HDC dc, const RECT& clientRect)
 
         RECT tabRect = { x, top, x + width, bottom };
         const bool active = (i == m_activeTab);
-        const bool hovered = (static_cast<int>(i) == m_tabHover);
+        // 普通鼠标悬停、以及拖文件悬停在标签上，复用同一档加深底色
+        const bool hovered = (static_cast<int>(i) == m_tabHover) ||
+                             (static_cast<int>(i) == m_dropHoverTab);
 
         // 非活动标签悬停时加深一档；活动标签保持白底
         COLORREF fill = active ? RGB(248, 248, 248)
@@ -7124,10 +7143,72 @@ void MainWindow::DoRename(size_t index, const std::wstring& newName)
 // ============================================================================
 // 拖放：注册 / 注销接收目标
 //
-// 两个窗口各自注册：
+// 注册位置：
 //   · 文件列表 —— 拖进来的东西落在「当前目录」
 //   · 左栏树   —— 拖到哪个硬盘/文件夹节点上，就落在那个目录
+//   · 地址栏   —— 压在某段面包屑上，落在那一段对应的目录
+//   · 标签栏   —— 主窗口本身；压在某个标签上悬停 300ms 先切过去，松手落该标签目录
 // ============================================================================
+
+// 标签栏拖放：更新悬停标签并管理延时切换定时器。
+//
+// DragOver 是高频回调，这里只在「命中标签编号变化」时才重置定时器；
+// 命中同一个标签期间定时器一直跑，到点切过去，避免滑过误触。
+void MainWindow::UpdateTabDropHover(POINT ptClient, bool acceptable)
+{
+    int hit = -1;
+
+    if (acceptable && ptClient.y >= 0 && ptClient.y < TabBarHeight())
+    {
+        bool closeButton = false;
+        hit = HitTestTab(ptClient, closeButton);
+
+        // 压在关闭按钮上不算拖放落点；编号越界也不算
+        if (closeButton || hit < 0 || hit >= static_cast<int>(m_tabs.size()))
+        {
+            hit = -1;
+        }
+        else if (!shell::IsFileSystemPath(m_tabs[hit].path))
+        {
+            // 虚拟标签（此电脑、控制面板这类）不可放置，不参与悬停切换
+            hit = -1;
+        }
+    }
+
+    if (hit == m_dropHoverTab)
+    {
+        return;   // 悬停标签没变：不动定时器，也不重绘
+    }
+
+    const int oldHover = m_dropHoverTab;
+    m_dropHoverTab     = hit;
+
+    ::KillTimer(m_hWnd, kDropSwitchTimerId);
+
+    if (hit >= 0)
+    {
+        // 起延时定时器：到点才 ActivateTab；等待期间只点亮标签
+        ::SetTimer(m_hWnd, kDropSwitchTimerId, kDropSwitchDelayMs, nullptr);
+    }
+
+    if (oldHover != m_dropHoverTab)
+    {
+        ::InvalidateRect(m_hWnd, nullptr, FALSE);
+    }
+}
+
+// 清掉标签栏拖放悬停状态：停定时器、清高亮、重绘。拖离、松手、放完都走这里。
+void MainWindow::ClearTabDropHover()
+{
+    if (m_dropHoverTab < 0)
+    {
+        return;
+    }
+
+    ::KillTimer(m_hWnd, kDropSwitchTimerId);
+    m_dropHoverTab = -1;
+    ::InvalidateRect(m_hWnd, nullptr, FALSE);
+}
 
 void MainWindow::RegisterDropTargets()
 {
@@ -7333,6 +7414,56 @@ void MainWindow::RegisterDropTargets()
     };
 
     shell::RegisterWindowDropTarget(m_addressBar.Handle(), addressCallbacks);
+
+    // ---- 标签栏（主窗口客户区顶部）----
+    //
+    // 标签栏不是独立子窗口，画在主窗口上；拖到这里子窗口没盖住，命中主窗口这套。
+    // 压在某个标签上悬停约 300ms 先切过去，松手再落到该标签对应的目录。
+    shell::DropTargetCallbacks tabBarCallbacks;
+
+    tabBarCallbacks.ResolveTargetDirectory = [this](POINT ptClient) -> std::wstring
+    {
+        if (!core::Settings::Instance().TabsEnabled() || m_tabs.empty())
+        {
+            return std::wstring();
+        }
+
+        // 只认标签栏这一条带；下面的列表/左栏区域由各自注册的目标处理
+        if (ptClient.y < 0 || ptClient.y >= TabBarHeight())
+        {
+            return std::wstring();
+        }
+
+        bool closeButton = false;
+        const int index = HitTestTab(ptClient, closeButton);
+        if (index < 0 || closeButton || index >= static_cast<int>(m_tabs.size()))
+        {
+            return std::wstring();
+        }
+
+        const std::wstring& path = m_tabs[index].path;
+        if (!shell::IsFileSystemPath(path))
+        {
+            return std::wstring();
+        }
+
+        return path;
+    };
+
+    tabBarCallbacks.DragOverFeedback = [this](POINT ptClient, bool acceptable)
+    {
+        UpdateTabDropHover(ptClient, acceptable);
+    };
+
+    tabBarCallbacks.PerformDrop = [this](const std::vector<std::wstring>& sources,
+                                          const std::wstring& targetDirectory,
+                                          DWORD effect, bool createShortcut)
+    {
+        ClearTabDropHover();
+        PerformDropFromOutside(sources, targetDirectory, effect, createShortcut);
+    };
+
+    shell::RegisterWindowDropTarget(m_hWnd, tabBarCallbacks);
 }
 
 // ============================================================================
@@ -7441,6 +7572,11 @@ void MainWindow::UnregisterDropTargets()
     shell::UnregisterWindowDropTarget(m_fileListView.Handle());
     shell::UnregisterWindowDropTarget(m_navigationPane.Handle());
     shell::UnregisterWindowDropTarget(m_addressBar.Handle());
+    shell::UnregisterWindowDropTarget(m_hWnd);
+
+    // 注销时一并停掉标签栏悬停切换定时器，避免拖放会话残留
+    ::KillTimer(m_hWnd, kDropSwitchTimerId);
+    m_dropHoverTab = -1;
 }
 
 // ============================================================================
