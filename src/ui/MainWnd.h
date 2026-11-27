@@ -225,6 +225,10 @@ private:
 
         // 目录结果缓存：只保留当前 + 最近 2 个标签，切回来不用重新枚举
         std::shared_ptr<shell::EnumerateResult> cachedResult;
+
+        // 缓存生成时该目录的最后写入时间（UTC）；全 0 表示没记录（虚拟目录/取不到），
+        // 切标签做新鲜度校验时遇到全 0 就跳过比对，保守保留旧缓存
+        FILETIME dirLastWrite = {};
         unsigned long long lastUsed = 0;
     };
 
@@ -696,6 +700,17 @@ private:
     void RestoreTab(size_t index);
     void UpdateActiveTabFromCurrent();
     void TrimTabCache();
+
+    // 方案一：当前目录内容发生变化后，把其他标签里同一目录的旧条目缓存清掉。
+    // 只清条目缓存，选中/滚动位置/视图/排序等状态字段原样保留。
+    void InvalidateOtherTabCaches(const std::wstring& dirPath);
+
+    // 方案二：读取目录的最后写入时间（UTC）；路径无效或取不到时返回全 0。
+    static FILETIME ReadDirLastWriteTime(const std::wstring& path);
+
+    // 方案二：这份标签缓存对当前磁盘内容是否还有效。
+    // 时间戳缺失或磁盘信息取不到时保守返回 true（保留缓存），避免误清。
+    bool TabCacheStillFresh(const TabState& tab) const;
     void DrawTabBar(HDC dc, const RECT& clientRect);
     int  HitTestTab(POINT pt, bool& closeButton) const;
     void UpdateTabHover(POINT pt);

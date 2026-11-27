@@ -1860,6 +1860,9 @@ void MainWindow::OnOperationDone(HRESULT hr)
         Logger::Info(L"删除后局部移除 " + std::to_wstring(m_operationPaths.size()) + L" 行（未重扫目录）");
         UpdateTitle();
         UpdateStatusBar();
+
+        // 删除不走重扫，当前目录内容已经变了：顺手清掉其他同目录标签的旧缓存（方案一）
+        InvalidateOtherTabCaches(m_history.Current());
     }
     else
     {
@@ -1890,6 +1893,16 @@ void MainWindow::OnOperationDone(HRESULT hr)
 
         RefreshCurrentFolder();
     }
+
+    // 复制/移动的目标目录若也被其他标签开着，那份缓存同样已过期，一并清掉（方案一）。
+    // 当前目录（源端）在上面的刷新流程里已经兜底清理过，这里只补另一端。
+    if (SUCCEEDED(hr) &&
+        (m_lastOperation == FileOperationKind::Copy || m_lastOperation == FileOperationKind::Move) &&
+        !m_operationTargetDirectory.empty())
+    {
+        InvalidateOtherTabCaches(m_operationTargetDirectory);
+    }
+
     m_lastOperation = FileOperationKind::None;
     m_lastOperationPermanent = false;
 }
@@ -2672,6 +2685,8 @@ void MainWindow::SaveActiveTab()
     {
         tab.cachedResult = std::move(current);
     }
+    // 记下这份缓存生成时的目录时间戳，供切标签时做新鲜度校验（方案二）
+    tab.dirLastWrite = ReadDirLastWriteTime(tab.path);
     tab.lastUsed = ++m_tabUseCounter;
     TrimTabCache();
 }
@@ -2685,7 +2700,17 @@ void MainWindow::RestoreTab(size_t index)
 
     m_activeTab = index;
 
-    const TabState& tab = m_tabs[index];
+    TabState& tab = m_tabs[index];
+
+    // 方案二：缓存是离开时的旧快照，先对一下目录时间戳。后台被别的程序/别的窗口
+    // 增删过条目，时间戳对不上就撕掉旧缓存，切过去重新枚举；时间戳缺失或取不到
+    // 磁盘信息时 TabCacheStillFresh 保守返回 true，不动缓存。
+    if (tab.cachedResult != nullptr && !TabCacheStillFresh(tab))
+    {
+        tab.cachedResult.reset();
+        tab.dirLastWrite = {};
+    }
+
     m_history              = tab.history;
     m_viewMode             = tab.viewMode;
     m_viewModeManual       = tab.viewModeManual;
@@ -2948,6 +2973,8 @@ void MainWindow::UpdateActiveTabFromCurrent()
     {
         tab.cachedResult = std::move(current);
     }
+    // 记下这份缓存生成时的目录时间戳，供切标签时做新鲜度校验（方案二）
+    tab.dirLastWrite = ReadDirLastWriteTime(tab.path);
     tab.lastUsed = ++m_tabUseCounter;
     TrimTabCache();
 
@@ -2988,12 +3015,97 @@ void MainWindow::TrimTabCache()
         if (rank >= maxCachedTabs || totalEntries + entries > kMaxCachedEntries)
         {
             tab.cachedResult.reset();
+            tab.dirLastWrite = {};
         }
         else
         {
             totalEntries += entries;
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// 方案一：当前目录内容变了，把其他标签里同一目录的旧条目缓存一并清掉。
+//
+// 背景：窗口只有一个列表控件，每个标签各自存一份条目快照。之前 A 标签删/改了
+// 当前目录，只刷新 A 自己；B 标签开着同一个目录，留下的还是旧快照，切过去
+// 缓存命中就直接贴旧列表，被删的文件还在，非得 F5。这里在当前目录刷新完成后，
+// 顺手把同目录的其他标签缓存撕掉，下次切过去自然重新枚举。
+//
+// 只清条目缓存；选中项、滚动位置、视图、排序等状态字段在快照里独立保存，不动。
+// ----------------------------------------------------------------------------
+void MainWindow::InvalidateOtherTabCaches(const std::wstring& dirPath)
+{
+    // 虚拟命名空间、压缩包内部这类路径没有真实磁盘目录可比对，跳过
+    if (dirPath.empty() || !shell::IsFileSystemPath(dirPath) ||
+        shell::IsPathInsideContainer(dirPath))
+    {
+        return;
+    }
+
+    for (size_t i = 0; i < m_tabs.size(); ++i)
+    {
+        if (i == m_activeTab)
+        {
+            continue;   // 当前标签刚刷新过，缓存是新的，不清
+        }
+
+        TabState& tab = m_tabs[i];
+        if (tab.cachedResult == nullptr)
+        {
+            continue;
+        }
+
+        if (::_wcsicmp(tab.path.c_str(), dirPath.c_str()) == 0)
+        {
+            tab.cachedResult.reset();
+            tab.dirLastWrite = {};
+        }
+    }
+}
+
+// 方案二：读取目录的最后写入时间（UTC）。取不到（路径无效/不是真实目录/打不开）
+// 返回全 0，上层遇到全 0 就跳过新鲜度比对。
+FILETIME MainWindow::ReadDirLastWriteTime(const std::wstring& path)
+{
+    FILETIME zero = {};
+
+    if (path.empty() || !shell::IsFileSystemPath(path) ||
+        shell::IsPathInsideContainer(path))
+    {
+        return zero;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA attr = {};
+    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr))
+    {
+        return zero;
+    }
+
+    return attr.ftLastWriteTime;
+}
+
+// 方案二：判断这份标签缓存对当前磁盘内容是否还有效。
+//   - 快照里没记时间戳（老快照/虚拟目录）→ 不校验，保留缓存；
+//   - 磁盘信息取不到（目录刚被删/权限问题）→ 保守保留缓存，不误清；
+//   - 两边时间戳一致 → 条目没增删过，缓存仍新鲜；不一致 → 已过期，需要重扫。
+bool MainWindow::TabCacheStillFresh(const TabState& tab) const
+{
+    const bool hasStamp = tab.dirLastWrite.dwLowDateTime != 0 ||
+                          tab.dirLastWrite.dwHighDateTime != 0;
+    if (!hasStamp)
+    {
+        return true;
+    }
+
+    const FILETIME now = ReadDirLastWriteTime(tab.path);
+    const bool nowValid = now.dwLowDateTime != 0 || now.dwHighDateTime != 0;
+    if (!nowValid)
+    {
+        return true;
+    }
+
+    return ::CompareFileTime(&tab.dirLastWrite, &now) == 0;
 }
 
 void MainWindow::ApplyWindowModeFromSettings()
@@ -7942,6 +8054,10 @@ void MainWindow::OnEnumerationDone()
 
     // 当前标签的路径/标题/历史/视图/选中同步回快照
     UpdateActiveTabFromCurrent();
+
+    // 当前目录内容已刷新：清掉其他同目录标签的旧条目缓存（方案一）。
+    // 覆盖 F5、复制/移动完成重扫、监视器发现外部程序改动这几条路径。
+    InvalidateOtherTabCaches(result->path);
 
     // Shell 窗口集成：把当前目录报给 IShellWindows（Listary 等工具读这个）
     if (m_shellWindowHost)
