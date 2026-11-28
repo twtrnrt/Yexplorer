@@ -3597,11 +3597,16 @@ void BatchRenameDialog::BeginNameEdit(int row)
 
     // 新建子窗口没有自动排到 z-order 顶部，会被下面的列表压住：点击先命中列表，
     // 编辑框收不到鼠标。这里显式置顶，让编辑框盖在列表之上接收点击。
-    // 置顶必须放在焦点 / 选区落定之后：置顶带 SWP_NOACTIVATE（不激活窗口），
-    // 若压在 SetFocus 前面，会和“交焦点”语义打架，焦点态没立住，首帧选区蓝底
-    // 画不出来，要等鼠标移动带来重绘才补上。这里只换层叠位置，不碰焦点。
+    // 置顶放在焦点 / 选区落定之后：置顶带 SWP_NOACTIVATE（不激活窗口），
+    // 不掺和焦点提交，只换层叠位置。
     ::SetWindowPos(m_hNameEdit, HWND_TOP, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    // 焦点 / 选区虽已就位，但全选高亮卡在当前消息嵌套里没落上首帧（置顶触发的
+    // 位置 / 绘制流程把首帧按无选区落了画）。这里不擦背景强制重绘一次并同步画出，
+    // 让全选蓝底当场显示，不用等鼠标移动带来下一次重绘。
+    ::InvalidateRect(m_hNameEdit, nullptr, FALSE);
+    ::UpdateWindow(m_hNameEdit);
 }
 
 void BatchRenameDialog::CommitNameEdit()
