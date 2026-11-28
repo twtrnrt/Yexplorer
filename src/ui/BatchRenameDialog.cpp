@@ -3591,13 +3591,17 @@ void BatchRenameDialog::BeginNameEdit(int row)
         ::SetWindowLongPtrW(m_hNameEdit, GWLP_WNDPROC,
                             reinterpret_cast<LONG_PTR>(NameEditProc)));
 
+    // 先把焦点交进去、文字整段全选（一打字就覆盖原名），焦点态和选区先落定。
+    ::SetFocus(m_hNameEdit);
+    ::SendMessageW(m_hNameEdit, EM_SETSEL, 0, -1);
+
     // 新建子窗口没有自动排到 z-order 顶部，会被下面的列表压住：点击先命中列表，
     // 编辑框收不到鼠标。这里显式置顶，让编辑框盖在列表之上接收点击。
+    // 置顶必须放在焦点 / 选区落定之后：置顶带 SWP_NOACTIVATE（不激活窗口），
+    // 若压在 SetFocus 前面，会和“交焦点”语义打架，焦点态没立住，首帧选区蓝底
+    // 画不出来，要等鼠标移动带来重绘才补上。这里只换层叠位置，不碰焦点。
     ::SetWindowPos(m_hNameEdit, HWND_TOP, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    ::SetFocus(m_hNameEdit);
-    ::SendMessageW(m_hNameEdit, EM_SETSEL, 0, -1);   // 全选，直接打字就覆盖原内容
 }
 
 void BatchRenameDialog::CommitNameEdit()
