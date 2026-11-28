@@ -220,8 +220,8 @@ const COLORREF kRuleBandBorder  = RGB(226, 230, 236);   // 参数区三行分组
 const COLORREF kErrorColor      = RGB(178, 34, 34);
 const COLORREF kOkColor         = RGB(0, 120, 60);
 
-// 预览列表行字色（优先级：冲突红 > 手动橙 > 批量蓝灰 > 未改动加深灰）
-const COLORREF kBatchColor      = RGB(43, 84, 158);    // 批量规则改过的行（偏蓝）
+// 预览列表行字色（优先级：冲突红 > 手动橙 > 批量天蓝 > 未改动加深灰）
+const COLORREF kBatchColor      = RGB(25, 132, 194);    // 批量规则改过的行（天蓝）
 const COLORREF kManualColor     = RGB(217, 119, 6);    // 用户手工改过的行（橙色）
 const COLORREF kUnchangedColor  = RGB(90, 97, 105);    // 规则没改动的行（比旧浅灰加深一点）
 
@@ -3559,20 +3559,20 @@ void BatchRenameDialog::BeginNameEdit(int row)
         return;
     }
 
-    // 子项矩形是相对列表客户区的；子控件创建坐标相对父窗口客户区，
-    // 要先把列表窗口原点换算到父窗口客户区，再加上子项偏移，不然输入框会整体偏移。
-    RECT listWnd = {};
-    ::GetWindowRect(m_hList, &listWnd);
-    POINT listOrg = { listWnd.left, listWnd.top };
+    // 子项矩形相对列表客户区；子控件创建坐标相对父窗口客户区。
+    // 列表原点取客户区左上角（ClientToScreen），避免把窗口边框/滚动条宽度算进去；
+    // 再按列表文字的格内缩进补少量偏移，让输入框里的文字对齐列表原文字位置。
+    POINT listOrg = { 0, 0 };
+    ::ClientToScreen(m_hList, &listOrg);
     ::ScreenToClient(m_hWnd, &listOrg);
 
-    const int editX = listOrg.x + rect.left;
-    const int editY = listOrg.y + rect.top;
+    const int editX = listOrg.x + rect.left + 2;
+    const int editY = listOrg.y + rect.top + 2;
 
     m_hNameEdit = ::CreateWindowExW(0, L"EDIT", stem.c_str(),
                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NOHIDESEL,
                                     editX, editY,
-                                    rect.right - rect.left, rect.bottom - rect.top,
+                                    (rect.right - rect.left) - 2, (rect.bottom - rect.top) - 2,
                                     m_hWnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
 
     if (m_hNameEdit == nullptr)
@@ -3709,6 +3709,15 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
 
     switch (msg)
     {
+    case WM_GETDLGCODE:
+    {
+        // 告诉对话框管理器：Tab 和方向键由本编辑框自己处理，
+        // 否则 IsDialogMessage 会在分发前把 Tab 截走去切焦点，子类收不到 VK_TAB。
+        LRESULT code = (self != nullptr && self->m_oldNameEditProc != nullptr)
+            ? ::CallWindowProcW(self->m_oldNameEditProc, hWnd, msg, wParam, lParam)
+            : ::DefWindowProcW(hWnd, msg, wParam, lParam);
+        return code | DLGC_WANTTAB | DLGC_WANTARROWS;
+    }
     case WM_KEYDOWN:
         if (wParam == VK_RETURN)
         {
