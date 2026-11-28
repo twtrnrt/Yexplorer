@@ -144,6 +144,7 @@ private:
     void RollbackToLastRules();                       // 取消覆盖：把控件回填到上次生效的规则快照
     void BeginNameEdit(int row);                      // 双击新名列：打开浮动输入框
     void CommitNameEdit();                            // 确认提交手工改名
+    void NavigateEdit(int delta);                      // 编辑框内导航：+1 下一行 / -1 上一行（先提交当前）
     void CancelNameEdit();                             // 放弃本次编辑
     void CloseNameEdit();                              // 兜底销毁输入框（滚动 / 切模板 / 关窗时调用）
     static LRESULT CALLBACK NameEditProc(HWND, UINT, WPARAM, LPARAM); // 输入框子类过程

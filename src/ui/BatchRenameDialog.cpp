@@ -221,7 +221,7 @@ const COLORREF kErrorColor      = RGB(178, 34, 34);
 const COLORREF kOkColor         = RGB(0, 120, 60);
 
 // 预览列表行字色（优先级：冲突红 > 手动橙 > 批量蓝灰 > 未改动加深灰）
-const COLORREF kBatchColor      = RGB(74, 85, 99);    // 批量规则改过的行
+const COLORREF kBatchColor      = RGB(43, 84, 158);    // 批量规则改过的行（偏蓝）
 const COLORREF kManualColor     = RGB(217, 119, 6);    // 用户手工改过的行（橙色）
 const COLORREF kUnchangedColor  = RGB(90, 97, 105);    // 规则没改动的行（比旧浅灰加深一点）
 
@@ -3559,9 +3559,19 @@ void BatchRenameDialog::BeginNameEdit(int row)
         return;
     }
 
+    // 子项矩形是相对列表客户区的；子控件创建坐标相对父窗口客户区，
+    // 要先把列表窗口原点换算到父窗口客户区，再加上子项偏移，不然输入框会整体偏移。
+    RECT listWnd = {};
+    ::GetWindowRect(m_hList, &listWnd);
+    POINT listOrg = { listWnd.left, listWnd.top };
+    ::ScreenToClient(m_hWnd, &listOrg);
+
+    const int editX = listOrg.x + rect.left;
+    const int editY = listOrg.y + rect.top;
+
     m_hNameEdit = ::CreateWindowExW(0, L"EDIT", stem.c_str(),
                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NOHIDESEL,
-                                    rect.left, rect.top,
+                                    editX, editY,
                                     rect.right - rect.left, rect.bottom - rect.top,
                                     m_hWnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
 
@@ -3649,6 +3659,32 @@ void BatchRenameDialog::CommitNameEdit()
     UpdateStatusLine();
 }
 
+void BatchRenameDialog::NavigateEdit(int delta)
+{
+    if (m_hNameEdit == nullptr)
+    {
+        return;
+    }
+
+    const int currentRow = m_editRow;
+
+    // 先提交当前行（内部会销毁编辑框）
+    CommitNameEdit();
+
+    if (currentRow < 0)
+    {
+        return;
+    }
+
+    const int nextRow = currentRow + delta;
+    if (nextRow < 0 || nextRow >= static_cast<int>(m_rows.size()))
+    {
+        return;   // 首行向上 / 末行向下：停住不跳
+    }
+
+    BeginNameEdit(nextRow);
+}
+
 void BatchRenameDialog::CancelNameEdit()
 {
     if (m_hNameEdit == nullptr)
@@ -3676,6 +3712,7 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
     case WM_KEYDOWN:
         if (wParam == VK_RETURN)
         {
+            // 回车：确认当前行，停在本行不跳转
             if (self != nullptr)
             {
                 self->CommitNameEdit();
@@ -3687,6 +3724,32 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
             if (self != nullptr)
             {
                 self->CancelNameEdit();
+            }
+            return 0;
+        }
+        if (wParam == VK_TAB)
+        {
+            // Tab 下一行，Shift+Tab 上一行
+            const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (self != nullptr)
+            {
+                self->NavigateEdit(shift ? -1 : 1);
+            }
+            return 0;
+        }
+        if (wParam == VK_DOWN)
+        {
+            if (self != nullptr)
+            {
+                self->NavigateEdit(1);
+            }
+            return 0;
+        }
+        if (wParam == VK_UP)
+        {
+            if (self != nullptr)
+            {
+                self->NavigateEdit(-1);
             }
             return 0;
         }
@@ -4731,8 +4794,7 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 }
             }
 
-            ::SendMessageW(hWnd, WM_COMMAND,
-                           MAKEWPARAM(kIdApply, BN_CLICKED), 0);
+            // 回车不再触发批量应用，避免打字/确认时误操作；应用只能点「应用」按钮。
             return 0;
         }
 
