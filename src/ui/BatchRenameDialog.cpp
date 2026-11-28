@@ -576,6 +576,10 @@ const int kMsgAbnormalSkip   = 1201;   // 跳过异常继续重命名
 const int kMsgAbnormalBack   = 1202;   // 返回修改
 const int kMsgAbnormalCancel = 1203;   // 取消重命名（关窗口）
 
+// 就地改名框失焦收尾：不在 WM_KILLFOCUS 里当场销毁自己（焦点变更过程中同步拆窗
+// 会引发重入、点击误关），先把收尾排到消息队列后面，由父窗口收到本消息后再提交关闭。
+const UINT kMsgCommitNameEdit = WM_APP + 12;
+
 // 模板槽的边框色：参数不是默认值（也就是这个槽里确实存了一套规则）时用蓝灰，
 // 用户在模板行上一眼能分出"空的"和"有内容的"
 const COLORREF kTemplateActiveBorder = RGB(122, 139, 165);
@@ -3570,7 +3574,7 @@ void BatchRenameDialog::BeginNameEdit(int row)
     const int editY = listOrg.y + rect.top + 2;
 
     m_hNameEdit = ::CreateWindowExW(0, L"EDIT", stem.c_str(),
-                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NOHIDESEL,
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NOHIDESEL,
                                     editX, editY,
                                     (rect.right - rect.left) - 2, (rect.bottom - rect.top) - 2,
                                     m_hWnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
@@ -3711,12 +3715,13 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
     {
     case WM_GETDLGCODE:
     {
-        // 告诉对话框管理器：Tab 和方向键由本编辑框自己处理，
-        // 否则 IsDialogMessage 会在分发前把 Tab 截走去切焦点，子类收不到 VK_TAB。
+        // 告诉对话框管理器：回车 / Esc / Tab / 方向键都由本编辑框自己处理，
+        // 否则 IsDialogMessage 会在分发前把按键截走（回车被转成默认按钮命令），
+        // 子类收不到 VK_RETURN，回车也就确认不了。
         LRESULT code = (self != nullptr && self->m_oldNameEditProc != nullptr)
             ? ::CallWindowProcW(self->m_oldNameEditProc, hWnd, msg, wParam, lParam)
             : ::DefWindowProcW(hWnd, msg, wParam, lParam);
-        return code | DLGC_WANTTAB | DLGC_WANTARROWS;
+        return code | DLGC_WANTALLKEYS | DLGC_WANTTAB | DLGC_WANTARROWS;
     }
     case WM_KEYDOWN:
         if (wParam == VK_RETURN)
@@ -3765,10 +3770,15 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
         break;
 
     case WM_KILLFOCUS:
-        // 点到别处就算确认；Commit 内部会判断编辑框是否还在
-        if (self != nullptr)
+        // 失焦收尾不在这里当场销毁自己：排到消息队列后面，由父窗口收到
+        // kMsgCommitNameEdit 再提交关闭。在焦点变更过程中同步拆窗会引发重入，
+        // 表现为点进框内也被误当成确认关掉。
+        // wParam 带上本框句柄：导航切换后新框已打开，旧框这条收尾消息到达时
+        // 句柄对不上就忽略，避免把刚打开的新框误提交。
+        if (self != nullptr && self->m_hWnd != nullptr)
         {
-            self->CommitNameEdit();
+            ::PostMessageW(self->m_hWnd, kMsgCommitNameEdit,
+                          reinterpret_cast<WPARAM>(hWnd), 0);
         }
         break;
     }
@@ -4680,6 +4690,15 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
     case WM_ERASEBKGND:
         return 1;   // 背景在 WM_PAINT 里画，别闪
+
+    case kMsgCommitNameEdit:
+        // 就地改名框失焦后的异步收尾（见 WM_KILLFOCUS 里的 PostMessage）；
+        // 只认发消息的那个框，导航切换后残留的旧框收尾消息直接忽略。
+        if (m_hNameEdit == reinterpret_cast<HWND>(wParam))
+        {
+            CommitNameEdit();
+        }
+        return 0;
 
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
