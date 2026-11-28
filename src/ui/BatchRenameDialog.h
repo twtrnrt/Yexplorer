@@ -141,6 +141,7 @@ private:
     bool HasManualEdit() const;                       // 有没有手工改过的行
     void ClearManualEdits();                          // 清空手工标记与手工名（确认覆盖后调用）
     bool ConfirmManualOverwrite();                    // 有手工行时弹覆盖确认框；true=继续覆盖，false=取消返回
+    bool ConfirmDiscardManualEdit();                  // 关窗前问是否放弃手工改名；true=放弃并退出，false=取消留下
     void RollbackToLastRules();                       // 取消覆盖：把控件回填到上次生效的规则快照
     void BeginNameEdit(int row);                      // 双击新名列：打开浮动输入框
     void CommitNameEdit();                            // 确认提交手工改名

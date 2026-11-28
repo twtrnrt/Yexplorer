@@ -3519,6 +3519,35 @@ bool BatchRenameDialog::ConfirmManualOverwrite()
     return pressed == IDOK;
 }
 
+// 关窗前问一句：有手工改过、还没应用的行，是否放弃这些改动退出。
+// true = 放弃修改并继续退出；false = 取消，留在窗口继续改。
+bool BatchRenameDialog::ConfirmDiscardManualEdit()
+{
+    if (!HasManualEdit())
+    {
+        return true;   // 没有手工行：不打扰，直接继续退出
+    }
+
+    TASKDIALOGCONFIG config = {};
+    config.cbSize             = sizeof(config);
+    config.hwndParent         = m_hWnd;
+    config.dwFlags            = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION;
+    config.dwCommonButtons    = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON;
+    config.pszWindowTitle     = L"批量重命名";
+    config.pszMainIcon        = nullptr;
+    config.pszMainInstruction = nullptr;
+    config.pszContent = L"存在手工修改过的文件名是否退出。\r\n\r\n"
+                        L"确定 = 放弃修改并退出\r\n"
+                        L"取消 = 返回继续修改";
+    // 默认焦点放在「取消」上：防回车 / 再按 Esc 误退出，得主动点确定才走。
+    config.nDefaultButton     = IDCANCEL;
+
+    int pressed = IDCANCEL;
+    ::TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+
+    return pressed == IDOK;
+}
+
 void BatchRenameDialog::RollbackToLastRules()
 {
     if (!m_hasLastRules)
@@ -4791,7 +4820,8 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
-            if (ConfirmLeaveSlot())
+            // 退出先后两道确认：先问是否放弃手工改名，再问模板参数保存；任一取消都留下
+            if (ConfirmDiscardManualEdit() && ConfirmLeaveSlot())
             {
                 ::DestroyWindow(hWnd);
             }
@@ -4840,7 +4870,8 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
             if (controlId == kIdCancel)
             {
-                if (ConfirmLeaveSlot())
+                // 退出先后两道确认：先问是否放弃手工改名，再问模板参数保存；任一取消都留下
+                if (ConfirmDiscardManualEdit() && ConfirmLeaveSlot())
                 {
                     ::DestroyWindow(hWnd);
                 }
@@ -4917,7 +4948,8 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return 0;   // 正在改名，先不让关
         }
 
-        if (ConfirmLeaveSlot())
+        // 退出先后两道确认：先问是否放弃手工改名，再问模板参数保存；任一取消都留下
+        if (ConfirmDiscardManualEdit() && ConfirmLeaveSlot())
         {
             ::DestroyWindow(hWnd);
         }
