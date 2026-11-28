@@ -220,6 +220,11 @@ const COLORREF kRuleBandBorder  = RGB(226, 230, 236);   // 参数区三行分组
 const COLORREF kErrorColor      = RGB(178, 34, 34);
 const COLORREF kOkColor         = RGB(0, 120, 60);
 
+// 预览列表行字色（优先级：冲突红 > 手动橙 > 批量蓝灰 > 未改动加深灰）
+const COLORREF kBatchColor      = RGB(74, 85, 99);    // 批量规则改过的行
+const COLORREF kManualColor     = RGB(217, 119, 6);    // 用户手工改过的行（橙色）
+const COLORREF kUnchangedColor  = RGB(90, 97, 105);    // 规则没改动的行（比旧浅灰加深一点）
+
 const wchar_t* kTitleText = L"批量重命名";
 
 // ----------------------------------------------------------------------------
@@ -245,6 +250,22 @@ std::wstring ToLowerText(std::wstring text)
 {
     ::CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
     return text;
+}
+
+// 把文件名拆成「主名 + 扩展名（含点）」；点在最前面（.gitignore）算没有扩展名
+void SplitDisplayName(const std::wstring& name, std::wstring& stem, std::wstring& ext)
+{
+    const size_t dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos || dot == 0)
+    {
+        stem = name;
+        ext.clear();
+    }
+    else
+    {
+        stem = name.substr(0, dot);
+        ext = name.substr(dot);
+    }
 }
 
 // ============================================================================
@@ -499,6 +520,43 @@ bool IsReservedDeviceName(const std::wstring& name)
     return false;
 }
 
+// 手工改名提交前的基础校验：口径和 BuildPreviewRows 里整批校验保持一致。
+// 通过返回 true；不通过返回 false，err 带出状态列要显示的原因。
+bool ValidateDisplayName(const std::wstring& name, std::wstring& err)
+{
+    if (name.empty())
+    {
+        err = L"名字为空";
+        return false;
+    }
+    if (name.find_first_of(kInvalidChars) != std::wstring::npos)
+    {
+        err = L"含非法字符";
+        return false;
+    }
+    if (name.size() > kMaxFileNameLength)
+    {
+        err = L"名字太长（>255 字）";
+        return false;
+    }
+    if (name == L"." || name == L"..")
+    {
+        err = L"名字不能只有点";
+        return false;
+    }
+    if (HasInvalidNameTail(name))
+    {
+        err = L"结尾不能是空格或点";
+        return false;
+    }
+    if (IsReservedDeviceName(name))
+    {
+        err = L"系统保留名";
+        return false;
+    }
+    return true;
+}
+
 } // 匿名命名空间
 
 namespace
@@ -717,6 +775,8 @@ std::wstring TemplateFilePath()
 
 BatchRenameDialog::~BatchRenameDialog()
 {
+    CloseNameEdit();   // 兜底销毁就地改名的输入框
+
     // 只有自己 CreateFontIndirect 出来的字体才删：
     // 兜底时用的是系统 stock 字体（不能删），而且 m_fontTitle / m_fontSmall 在兜底时
     // 可能和 m_font 是同一个句柄，同一个句柄删两遍也是错的
@@ -799,6 +859,10 @@ bool BatchRenameDialog::ShowModal(HWND owner, const std::vector<std::wstring>& p
             m_items.push_back(item);
         }
     }
+
+    // 手工改名状态按条目数初始化（打开窗口时还没有任何手工修改）
+    m_manualEdited.assign(m_items.size(), false);
+    m_manualName.assign(m_items.size(), std::wstring());
 
     if (m_items.size() < 2)
     {
@@ -2388,6 +2452,8 @@ void BatchRenameDialog::CaptureCurrentRules(RenameTemplate& out) const
 
 void BatchRenameDialog::ApplyTemplateToControls(const RenameTemplate& tpl)
 {
+    CloseNameEdit();   // 载入模板 / 清空 / 回滚规则前，先关掉就地改名的输入框
+
     m_suppressRecalculate = true;
 
     if (m_hPrefix != nullptr)
@@ -2523,6 +2589,8 @@ void BatchRenameDialog::BeginListDrag(int itemIndex)
     {
         return;
     }
+
+    CloseNameEdit();   // 拖拽排序前先关掉就地改名的输入框
 
     const int itemCount = ListView_GetItemCount(m_hList);
 
@@ -3096,7 +3164,11 @@ void BatchRenameDialog::BuildPreviewRows(bool scanDisk)
     {
         lowerPaths[i]    = ToLowerText(m_items[i].path);
         lowerNames[i]    = ToLowerText(m_items[i].name);
-        lowerNewNames[i] = ToLowerText(newNames[i]);
+
+        // 撞名统计要用最终显示名：手工改过的行用手工名，其余用规则算出来的名字
+        const bool manuallyEdited =
+            i < m_manualEdited.size() && m_manualEdited[i] && !m_manualName[i].empty();
+        lowerNewNames[i] = ToLowerText(manuallyEdited ? m_manualName[i] : newNames[i]);
     }
 
     // ---- 目标名是不是已经被目录里别的文件占着（这一条要问磁盘，所以只在 scanDisk 时查）----
@@ -3184,7 +3256,17 @@ void BatchRenameDialog::BuildPreviewRows(bool scanDisk)
         PreviewRow row = {};
         row.itemIndex = itemIndex;
         row.oldName = m_items[itemIndex].name;
-        row.newName = newNames[itemIndex];
+
+        // 手工改过的行：优先保留手工名，规则算出来的结果先搁着；
+        // 只有用户在覆盖确认框里点了「确定」，ClearManualEdits 清掉标记后才会被规则覆盖。
+        if (itemIndex < m_manualEdited.size() && m_manualEdited[itemIndex])
+        {
+            row.newName = m_manualName[itemIndex];
+        }
+        else
+        {
+            row.newName = newNames[itemIndex];
+        }
 
         if (row.newName.empty())
         {
@@ -3330,6 +3412,17 @@ void BatchRenameDialog::FillPreviewList()
 
 void BatchRenameDialog::Recalculate()
 {
+    // 有手工改过的行：规则一动就可能把它们覆盖掉，先弹确认框。
+    // 取消 = 回滚控件到上次生效的规则，预览保持手工结果，不重算。
+    if (HasManualEdit() && !ConfirmManualOverwrite())
+    {
+        RollbackToLastRules();
+        return;
+    }
+
+    // 确认覆盖（或本来就没有手工行）：清掉手工保留，按规则重新生成
+    ClearManualEdits();
+
     // 改一个字就重算一遍名字（纯内存，很快），保证列表"跟得上手"；
     // 磁盘那一部分（占用 / 权限 / 目标名冲突）交给 30ms 防抖，别每敲一下都去问硬盘
     RecalculateNow(false);
@@ -3372,11 +3465,247 @@ void BatchRenameDialog::RecalculateNow(bool scanDisk)
     BuildPreviewRows(scanDisk);
     FillPreviewList();
 
+    // 记下这一趟生效的规则：后面覆盖确认框点「取消」时回填控件，退回旧状态
+    CaptureCurrentRules(m_lastRules);
+    m_hasLastRules = true;
+
     // 只重画底部那一条：之前整窗 InvalidateRect，
     // 父窗口会先把整块刷白再等子控件重画，输入一个字就闪一下。
     // 这一块从参数区下面那条空白（冲突提示写在那里）一直盖到底部按钮，
     // 因为「应用」的灰/亮、「保存」的出现、统计文字都在这块里变。
     UpdateStatusLine();
+}
+
+bool BatchRenameDialog::HasManualEdit() const
+{
+    for (bool edited : m_manualEdited)
+    {
+        if (edited)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void BatchRenameDialog::ClearManualEdits()
+{
+    m_manualEdited.assign(m_items.size(), false);
+    m_manualName.assign(m_items.size(), std::wstring());
+}
+
+bool BatchRenameDialog::ConfirmManualOverwrite()
+{
+    // 有手工改过的行（橙色行）：规则重算会按规则重新生成，可能盖掉手工名。
+    // 确定 = 同意覆盖；取消 = 放弃这次规则改动，返回保留手工结果。
+    TASKDIALOGCONFIG config = {};
+    config.cbSize             = sizeof(config);
+    config.hwndParent         = m_hWnd;
+    config.dwFlags            = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION;
+    config.dwCommonButtons    = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON;
+    config.pszWindowTitle     = L"批量重命名";
+    config.pszMainIcon        = nullptr;
+    config.pszMainInstruction = nullptr;
+    config.pszContent         = L"您已经手动修改过文件名（橙色行），点确定这些改动可能会被覆盖，点取消返回。";
+    config.nDefaultButton     = IDOK;
+
+    int pressed = IDCANCEL;
+    ::TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+
+    return pressed == IDOK;
+}
+
+void BatchRenameDialog::RollbackToLastRules()
+{
+    if (!m_hasLastRules)
+    {
+        return;
+    }
+
+    // 把控件回填到上次生效的规则快照；ApplyTemplateToControls 内部会压住回填期间的重算，
+    // 这里不再主动 Recalculate，预览保持当前手工结果，界面和预览一致。
+    RenameTemplate snapshot;
+    static_cast<RenameRules&>(snapshot) = m_lastRules;
+    ApplyTemplateToControls(snapshot);
+}
+
+// ---- 双击就地改名（浮动输入框）----
+
+void BatchRenameDialog::BeginNameEdit(int row)
+{
+    if (m_running || m_hList == nullptr)
+    {
+        return;
+    }
+    if (row < 0 || row >= static_cast<int>(m_rows.size()))
+    {
+        return;
+    }
+
+    // 已经开着一个编辑框：先按放弃关掉，避免叠两个
+    CloseNameEdit();
+
+    PreviewRow& rowRef = m_rows[static_cast<size_t>(row)];
+    m_editRow = row;
+    m_editItemIndex = rowRef.itemIndex;
+
+    // 扩展名锁死：输入框里只放主名，提交时再拼回去
+    std::wstring stem;
+    SplitDisplayName(rowRef.newName, stem, m_editExt);
+
+    RECT rect = {};
+    if (!ListView_GetSubItemRect(m_hList, row, 1, LVIR_BOUNDS, &rect))
+    {
+        return;
+    }
+
+    m_hNameEdit = ::CreateWindowExW(0, L"EDIT", stem.c_str(),
+                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NOHIDESEL,
+                                    rect.left, rect.top,
+                                    rect.right - rect.left, rect.bottom - rect.top,
+                                    m_hWnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+
+    if (m_hNameEdit == nullptr)
+    {
+        return;
+    }
+
+    ::SendMessageW(m_hNameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
+    ::SetWindowLongPtrW(m_hNameEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+    m_oldNameEditProc = reinterpret_cast<WNDPROC>(
+        ::SetWindowLongPtrW(m_hNameEdit, GWLP_WNDPROC,
+                            reinterpret_cast<LONG_PTR>(NameEditProc)));
+
+    ::SetFocus(m_hNameEdit);
+    ::SendMessageW(m_hNameEdit, EM_SETSEL, 0, -1);   // 全选，直接打字就覆盖原内容
+}
+
+void BatchRenameDialog::CommitNameEdit()
+{
+    if (m_hNameEdit == nullptr)
+    {
+        return;
+    }
+
+    const int row = m_editRow;
+    const size_t itemIndex = m_editItemIndex;
+
+    // 取输入的主名（缓冲区按 255 上限多留一位）
+    wchar_t buffer[kMaxFileNameLength + 1] = {};
+    const int len = ::GetWindowTextW(m_hNameEdit, buffer, _countof(buffer));
+    const std::wstring stem(buffer, static_cast<size_t>(len));
+
+    // 先销毁编辑框并清空状态，避免销毁过程里的失焦 / 按键再次触发提交
+    HWND edit = m_hNameEdit;
+    m_hNameEdit = nullptr;
+    m_editRow = -1;
+    ::DestroyWindow(edit);
+
+    if (row < 0 || row >= static_cast<int>(m_rows.size()))
+    {
+        return;
+    }
+    PreviewRow& rowRef = m_rows[static_cast<size_t>(row)];
+    if (rowRef.itemIndex != itemIndex)
+    {
+        return;   // 顺序变了，兜底不写
+    }
+
+    const std::wstring newName = stem + m_editExt;
+
+    std::wstring err;
+    if (!ValidateDisplayName(newName, err))
+    {
+        // 校验不过：保留用户输入显示在新名列，标红说明原因，不记为手工修改
+        rowRef.newName = newName;
+        rowRef.state = 2;
+        rowRef.stateText = err;
+    }
+    else if (newName == rowRef.oldName)
+    {
+        // 改回去了：不算手工修改
+        rowRef.newName = newName;
+        rowRef.state = 0;
+        rowRef.stateText = L"未改动";
+    }
+    else
+    {
+        rowRef.newName = newName;
+        rowRef.state = 1;
+        rowRef.stateText = L"已修改";
+
+        if (itemIndex < m_manualEdited.size())
+        {
+            m_manualEdited[itemIndex] = true;
+            m_manualName[itemIndex] = newName;
+        }
+    }
+
+    // 刷新这一行的新名和状态文字，整表重画让着色跟着变
+    ListView_SetItemText(m_hList, row, 1, const_cast<wchar_t*>(rowRef.newName.c_str()));
+    ListView_SetItemText(m_hList, row, 2, const_cast<wchar_t*>(rowRef.stateText.c_str()));
+    ::InvalidateRect(m_hList, nullptr, FALSE);
+    UpdateStatusLine();
+}
+
+void BatchRenameDialog::CancelNameEdit()
+{
+    if (m_hNameEdit == nullptr)
+    {
+        return;
+    }
+    HWND edit = m_hNameEdit;
+    m_hNameEdit = nullptr;
+    m_editRow = -1;
+    ::DestroyWindow(edit);
+}
+
+void BatchRenameDialog::CloseNameEdit()
+{
+    CancelNameEdit();
+}
+
+LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    BatchRenameDialog* self = reinterpret_cast<BatchRenameDialog*>(
+        ::GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+
+    switch (msg)
+    {
+    case WM_KEYDOWN:
+        if (wParam == VK_RETURN)
+        {
+            if (self != nullptr)
+            {
+                self->CommitNameEdit();
+            }
+            return 0;
+        }
+        if (wParam == VK_ESCAPE)
+        {
+            if (self != nullptr)
+            {
+                self->CancelNameEdit();
+            }
+            return 0;
+        }
+        break;
+
+    case WM_KILLFOCUS:
+        // 点到别处就算确认；Commit 内部会判断编辑框是否还在
+        if (self != nullptr)
+        {
+            self->CommitNameEdit();
+        }
+        break;
+    }
+
+    if (self != nullptr && self->m_oldNameEditProc != nullptr)
+    {
+        return ::CallWindowProcW(self->m_oldNameEditProc, hWnd, msg, wParam, lParam);
+    }
+    return ::DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
 void BatchRenameDialog::UpdateStatusLine()
@@ -4489,6 +4818,8 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
     case WM_CLOSE:
         // 右上角 ×：同样要照顾"模板改过没保存"
+        CloseNameEdit();
+
         if (m_running)
         {
             return 0;   // 正在改名，先不让关
@@ -4566,6 +4897,18 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return 0;
         }
 
+        // 双击「新文件名」列（第 1 列）：就地打开浮动输入框改名；其它列不进编辑
+        if (header != nullptr && header->idFrom == kIdList &&
+            header->code == NM_DBLCLK)
+        {
+            const NMLISTVIEW* listView = reinterpret_cast<NMLISTVIEW*>(lParam);
+            if (listView->iSubItem == 1)
+            {
+                BeginNameEdit(listView->iItem);
+            }
+            return 0;
+        }
+
         if (header != nullptr && header->idFrom == kIdList &&
             header->code == NM_CUSTOMDRAW)
         {
@@ -4585,20 +4928,28 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
                     // 这里必须把颜色写进结构体的 clrText，不能对 HDC 用 SetTextColor：
                     // report 模式下控件自己会重设字体颜色，SetTextColor 改的会被冲掉
                     // （主列表 FileListView 里也是这么写的）
-                    switch (m_rows[rowIndex].state)
+                    const PreviewRow& row = m_rows[rowIndex];
+                    const bool manual =
+                        row.itemIndex < m_manualEdited.size() && m_manualEdited[row.itemIndex];
+
+                    // 优先级：冲突红 > 手动橙 > 批量蓝灰 > 未改动加深灰
+                    if (row.state == 2)
                     {
-                    case 2:   // 冲突：红字
-                        customDraw->clrText = kErrorColor;
-                        return CDRF_NEWFONT;
-
-                    case 1:   // 已修改：正常深色
-                        customDraw->clrText = kTitleColor;
-                        return CDRF_NEWFONT;
-
-                    default:  // 未改动：浅灰
-                        customDraw->clrText = kHintColor;
-                        return CDRF_NEWFONT;
+                        customDraw->clrText = kErrorColor;      // 冲突：红字
                     }
+                    else if (manual)
+                    {
+                        customDraw->clrText = kManualColor;     // 手工改过：橙色
+                    }
+                    else if (row.state == 1)
+                    {
+                        customDraw->clrText = kBatchColor;      // 批量改过：蓝灰
+                    }
+                    else
+                    {
+                        customDraw->clrText = kUnchangedColor;  // 未改动：加深灰
+                    }
+                    return CDRF_NEWFONT;
                 }
 
                 return CDRF_DODEFAULT;

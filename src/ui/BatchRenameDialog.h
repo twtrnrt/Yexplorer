@@ -133,6 +133,21 @@ private:
     // 新名字由 BatchRenameRules.h 里的纯函数 ComputeNewName 逐项算。
     void BuildPreviewRows(bool scanDisk);
 
+    // ---- 手工就地改名（双击「新文件名」列）----
+    //
+    // m_manualEdited / m_manualName 都按 itemIndex（文件固定身份）存，不按显示行号，
+    // 拖拽排序后不会错位。手工改过的行在规则重算时优先保留手工名，直到用户在
+    // 覆盖确认框里点「确定」同意被规则覆盖。
+    bool HasManualEdit() const;                       // 有没有手工改过的行
+    void ClearManualEdits();                          // 清空手工标记与手工名（确认覆盖后调用）
+    bool ConfirmManualOverwrite();                    // 有手工行时弹覆盖确认框；true=继续覆盖，false=取消返回
+    void RollbackToLastRules();                       // 取消覆盖：把控件回填到上次生效的规则快照
+    void BeginNameEdit(int row);                      // 双击新名列：打开浮动输入框
+    void CommitNameEdit();                            // 确认提交手工改名
+    void CancelNameEdit();                             // 放弃本次编辑
+    void CloseNameEdit();                              // 兜底销毁输入框（滚动 / 切模板 / 关窗时调用）
+    static LRESULT CALLBACK NameEditProc(HWND, UINT, WPARAM, LPARAM); // 输入框子类过程
+
     // ---- 落盘改名（点「应用」之后真正做的事）----
 
     // 点「应用」：先复检一遍 → 有问题就弹窗说清楚（不动文件）→ 没问题就去改
@@ -231,6 +246,21 @@ private:
     std::vector<BatchRenameItem> m_items;
     std::vector<PreviewRow>      m_rows;
     std::vector<size_t>          m_order;      // 当前显示顺序（元素是 m_items 的下标）
+
+    // ---- 手工就地改名状态（按 itemIndex 索引）----
+    std::vector<bool>          m_manualEdited;  // 这一项是否被用户手工改过
+    std::vector<std::wstring> m_manualName;     // 手工改后的新名（含扩展名）；未手工改过为空
+
+    // 上次成功重算生效的规则快照：覆盖确认框点「取消」时回填控件，让界面退回旧状态
+    RenameRules m_lastRules;
+    bool         m_hasLastRules = false;
+
+    // 双击新名列弹出的浮动输入框
+    HWND        m_hNameEdit = nullptr;
+    WNDPROC     m_oldNameEditProc = nullptr;
+    int         m_editRow = -1;                 // 正在编辑的显示行号（-1 = 没在编辑）
+    size_t      m_editItemIndex = 0;              // 对应 m_items 的下标
+    std::wstring m_editExt;                      // 锁定的扩展名（含点；无扩展名时为空）
 
     // ---- 正则 ----
     bool m_regexValid = true;   // 当前正则能不能编译通过
