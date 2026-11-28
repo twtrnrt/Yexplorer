@@ -4447,8 +4447,10 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
             }
         }
 
-        // 规则控件的任何改动 → 重算预览（查找方式已经不是控件，走的是自绘按钮 + 菜单）
-        if (controlId >= kIdPrefix && controlId <= kIdReplaceCount)
+        // 规则控件的任何改动 → 重算预览（查找方式已经不是控件，走的是自绘按钮 + 菜单）。
+        // 区间上界取到 kIdCnNumeral：「替换中文序列」复选框 ID 5023 也在规则控件段内，
+        // 不然它的点击通知落在区间外，勾选后不会即时重算，要切一下模板槽才刷新。
+        if (controlId >= kIdPrefix && controlId <= kIdCnNumeral)
         {
             // 替换范围一变就顺手管一下右边那个次数框：
             // 选「替换全部」→ 清空（这格不参与计算，空着更清楚）；
