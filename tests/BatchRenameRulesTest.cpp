@@ -94,6 +94,112 @@ bool ParseInt(const std::string& text, int& value)
     }
 }
 
+// ----------------------------------------------------------------------------
+// 「替换中文序列」新功能的独立自测：不走基准 CSV，硬编码输入 / 预期。
+// 基准 CSV 只保护原有行为；新增的章节中文数字转换在这里单独断言。
+// 返回失败条数（0 = 全过）。
+// ----------------------------------------------------------------------------
+struct NameCase
+{
+    const wchar_t* input;
+    const wchar_t* expected;
+};
+
+int RunCnNumeralTests()
+{
+    int failures = 0;
+
+    RenameRules on;
+    on.cnNumeralToArabic = true;
+
+    RenameRules off;   // 默认：不勾「替换中文序列」
+
+    // 勾上开关后应得到的结果
+    const NameCase convertOn[] =
+    {
+        { L"第三章 发展.docx",   L"第3章 发展.docx" },    // 普通个位数 + 正文
+        { L"第一章.docx",        L"第1章.docx" },         // 「一」解析为 1
+        { L"第十章.mp3",         L"第10章.mp3" },         // 整十
+        { L"第十一章.mp3",       L"第11章.mp3" },         // 十几
+        { L"第二十章.txt",       L"第20章.txt" },         // 二十
+        { L"第二十三节.txt",     L"第23节.txt" },         // 二十几，后缀「节」
+        { L"第一百零八回.txt",   L"第108回.txt" },        // 百 / 零 组合，后缀「回」
+        { L"第壹拾贰章.avi",     L"第12章.avi" },        // 大写壹贰拾
+        { L"第廿三集.mp4",       L"第23集.mp4" },        // 廿 = 二十，后缀「集」
+        { L"第三章 第二节.txt",  L"第3章 第2节.txt" },    // 一个名字里多处都转
+        { L"第七条 备注.txt",    L"第7条 备注.txt" },     // 后缀「条」
+        { L"第十回 全.txt",      L"第10回 全.txt" },      // 后缀「回」
+        { L"三人行.txt",         L"三人行.txt" },        // 没有「第」字，原样保留
+        { L"第七章 三人成虎.docx", L"第7章 三人成虎.docx" }, // 正文里的「三」不动
+        { L"第X章.docx",         L"第X章.docx" },        // 不成词，原样保留
+    };
+
+    for (const NameCase& item : convertOn)
+    {
+        const std::wstring actual = ComputeNewName(on, 0, item.input);
+        if (actual != item.expected)
+        {
+            ++failures;
+            std::fprintf(stderr,
+                         "[中文序列] 期望：%s\n         实际：%s\n",
+                         ToUtf8(item.expected).c_str(), ToUtf8(actual).c_str());
+        }
+    }
+
+    // 不勾开关：章节中文数字保持原样
+    const NameCase convertOff[] =
+    {
+        { L"第三章 发展.docx", L"第三章 发展.docx" },
+        { L"第十一章.mp3",     L"第十一章.mp3" },
+    };
+
+    for (const NameCase& item : convertOff)
+    {
+        const std::wstring actual = ComputeNewName(off, 0, item.input);
+        if (actual != item.expected)
+        {
+            ++failures;
+            std::fprintf(stderr,
+                         "[中文序列·未勾选] 期望：%s\n         实际：%s\n",
+                         ToUtf8(item.expected).c_str(), ToUtf8(actual).c_str());
+        }
+    }
+
+    // 章节号提取（排序比较用）：found + 序号
+    struct OrderCase
+    {
+        const wchar_t* input;
+        bool           found;
+        long long      order;
+    };
+
+    const OrderCase orderCases[] =
+    {
+        { L"第十一章.docx",       true,  11 },
+        { L"第三章 发展.docx",   true,   3 },
+        { L"第二十三节.txt",     true,  23 },
+        { L"第一百零八回.txt",   true, 108 },
+        { L"普通文件.txt",       false,  0 },
+        { L"第X章.docx",         false,  0 },
+    };
+
+    for (const OrderCase& item : orderCases)
+    {
+        long long order = 0;
+        const bool found = ExtractChapterOrder(item.input, order);
+        if (found != item.found || (found && order != item.order))
+        {
+            ++failures;
+            std::fprintf(stderr,
+                         "[章节号提取] %s：期望 found=%d order=%lld，实际 found=%d order=%lld\n",
+                         ToUtf8(item.input).c_str(),
+                         item.found, item.order, found, order);
+        }
+    }
+
+    return failures;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -209,6 +315,14 @@ int main(int argc, char** argv)
     if (failed != 0)
     {
         std::fprintf(stderr, "失败：算出来的名字和重构前不一致\n");
+        return 1;
+    }
+
+    // 基准 CSV 回归全绿后，再跑「替换中文序列」新功能的独立自测
+    const int cnFailures = RunCnNumeralTests();
+    if (cnFailures != 0)
+    {
+        std::fprintf(stderr, "失败：中文序列转换自测 %d 条不一致\n", cnFailures);
         return 1;
     }
 

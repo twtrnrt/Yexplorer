@@ -531,6 +531,22 @@ try {
         'reXdme_s',
         '100% (copy)_s.txt'
     )
+
+    # 用例 3：替换中文序列（章节中文数字就地转阿拉伯数字）
+    $results += Invoke-BatchRenameCase -Name 'cn-numeral' -FileNames @(
+        '第一章 总则.txt', '第三章 发展.txt', '第十一章 尾声.txt', '第二十章 附录.txt'
+    ) -Rules @{
+        Texts = @{}
+        Combos = @{}
+        Checks = @{
+            5023 = $true         # 替换中文序列
+        }
+    } -ExpectedNames @(
+        '第1章 总则.txt',
+        '第3章 发展.txt',
+        '第11章 尾声.txt',
+        '第20章 附录.txt'
+    )
 }
 finally {
     [YexpE2E]::Release()
@@ -541,7 +557,7 @@ finally {
     }
 }
 
-if ($results -contains $false -or $results.Count -ne 2) {
+if ($results -contains $false -or $results.Count -ne 3) {
     Write-Host ""
     Write-Host '批量重命名端到端测试失败' -ForegroundColor Red
     exit 1

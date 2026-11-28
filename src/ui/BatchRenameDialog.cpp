@@ -20,6 +20,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <uxtheme.h>   // 主题绘制（复选框等控件的原生外观）
+#include <shlwapi.h>   // StrCmpLogicalW（资源管理器同款自然排序，文件名排序回退用）
 
 #include <algorithm>
 #include <map>
@@ -97,6 +98,7 @@ enum RuleField
     kRfReplaceCount,    // 替换几处（30px 窄框，紧挨着替换范围，选「替换全部」时灰掉）
     kRfIncludeExt,      // 含扩展名（复选框）
     kRfCaseSensitive,   // 区分大小写（复选框）
+    kRfCnNumeral,       // 替换中文序列（复选框：章节中文数字转阿拉伯数字）
 
     kRfNumberEnable,    // 加序号（复选框）
     kRfNumberReplace,   // 替换（复选框：序号直接当新名字，原文件名不要了）
@@ -137,19 +139,17 @@ const RuleFieldSpec kRuleSpecs[kRfCount] =
     { nullptr,   -1, -1, 725,  50, 0, 25 },          // 扩展名填什么（紧贴下拉，向下加高 1px）
     { L"大小写", 783, 44, 832,  80, 0, 24 * 3 },     // 大小写下拉（宽度 80 够显示「保持原样」）
 
-    // ---- 第 1 行：查找（紧贴「普通 / 正则」按钮）/ 替换为 + 替换范围 + 替换几处 / 两个复选框 ----
-    // 「查找」和「替换为」按用户要求调成一样长（都是 234）；
-    // 「替换为」右边紧挨着两格：先一个下拉（替换全部 / 从左往右 / 从右往左），
-    // 再一个 30px 窄框填"替换几处"，两格都不留间隔；
-    // 「含扩展名」「区分大小写」这一套整体右移 10px（跟次数框之间的空隙从 8 变 19），
-    // 右端仍然停在 912（外面框线 920，留 8px）。
-    { L"查找",    28, 30,  63, 234, 1, 24 },         // 查找
-    { nullptr,   -1, -1, 297,  36, 1, 24 },          // 查找方式按钮（紧贴输入框，宽度 36）
-    { L"替换为", 341, 44, 385, 234, 1, 24 },         // 替换为（跟查找一样长）
-    { nullptr,   -1, -1, 619,  76, 1, 24 * 3 },      // 替换范围下拉（宽度 76 够显示「替换全部」）
-    { nullptr,   -1, -1, 695,  30, 1, 25 },          // 替换几处（30px 窄框，紧贴下拉，向下加高 1px）
-    { nullptr,   -1, -1, 744,  76, 1, 24 },          // 含扩展名（用户要求右移 10px）
-    { nullptr,   -1, -1, 828,  84, 1, 24 },          // 区分大小写（宽度收到 84，右端仍到 912）
+    // ---- 第 1 行：查找（紧贴「普通 / 正则」按钮）/ 替换为 + 替换范围 + 替换几处 / 三个复选框 ----
+    // 「查找」「替换为」等长；右边依次是替换范围下拉、次数窄框，
+    // 复选框：含扩展名 / 区分大小写 / 替换中文序列；右端停在 912（框线 920 留 8px）。
+    { L"查找",    28, 30,  63, 175, 1, 24 },         // 查找
+    { nullptr,   -1, -1, 246,  36, 1, 24 },          // 查找方式按钮（紧贴输入框，宽度 36）
+    { L"替换为", 287, 44, 336, 175, 1, 24 },         // 替换为（跟查找一样长）
+    { nullptr,   -1, -1, 519,  76, 1, 24 * 3 },     // 替换范围下拉（宽度 76 够显示「替换全部」）
+    { nullptr,   -1, -1, 603,  30, 1, 25 },          // 替换几处（30px 窄框，紧贴下拉，向下加高 1px）
+    { nullptr,   -1, -1, 641,  76, 1, 24 },          // 含扩展名
+    { nullptr,   -1, -1, 725,  84, 1, 24 },          // 区分大小写（宽度 84）
+    { nullptr,   -1, -1, 817,  95, 1, 24 },          // 替换中文序列（章节中文数字转阿拉伯数字）
 
     // ---- 第 2 行：加序号 / 替换 / 三个数字 / 位置 / 分隔符 ｜ 排序 / 倒序 ----
     { nullptr,   -1, -1,  28,  64, 2, 24 },          // 加序号（左端留 8px 到框线）
@@ -191,6 +191,7 @@ enum : int
     kIdNumberReplace = 5020,   // 替换（序号直接当新名字，原文件名不要了）
     kIdReplaceMode   = 5021,   // 替换范围（替换全部 / 从左往右 / 从右往左）
     kIdReplaceCount  = 5022,   // 替换几处（30px 窄框，选「替换全部」时灰掉）
+    kIdCnNumeral     = 5023,   // 替换中文序列（章节中文数字转阿拉伯数字）
 
     kIdList          = 5100,   // 预览列表
     kIdCancel        = 5101,   // 取消（自绘按钮）
@@ -1101,6 +1102,17 @@ void BatchRenameDialog::CreateControls()
         ::SendMessageW(m_hIncludeExt, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
     }
 
+    // 「替换中文序列」：章节里的中文数字就地转阿拉伯数字（第三章 → 第3章）
+    m_hCnNumeral = ::CreateWindowExW(0, L"BUTTON", L"替换中文序列",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                     0, 0, 0, 0, m_hWnd,
+                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCnNumeral)),
+                                     instance, nullptr);
+    if (m_hCnNumeral != nullptr)
+    {
+        ::SendMessageW(m_hCnNumeral, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
+    }
+
     // 查找方式不再是下拉框，改成「普通 / 正则」自绘按钮 + 弹出菜单（见 OnRegexButtonClick）
 
     // ---- 模板栏：10 个槽全是自绘按钮，不需要子窗口（右键改名的输入框按需临时创建）----
@@ -1278,6 +1290,7 @@ void BatchRenameDialog::Layout()
         controls[kRfReplaceCount] = m_hReplaceCount;
         controls[kRfIncludeExt]   = m_hIncludeExt;
         controls[kRfCaseSensitive] = m_hCaseSensitive;
+        controls[kRfCnNumeral]    = m_hCnNumeral;
         controls[kRfNumberEnable] = m_hNumberEnable;
         controls[kRfNumberReplace] = m_hNumberReplace;
         controls[kRfNumberStart]  = m_hNumberStart;
@@ -1703,6 +1716,10 @@ void BatchRenameDialog::LoadTemplatesFromDisk()
                 {
                     current.sortReverse = (value == L"1");
                 }
+                else if (key == L"cnnumeral")
+                {
+                    current.cnNumeralToArabic = (value == L"1");
+                }
             }
         }
 
@@ -1781,6 +1798,7 @@ bool BatchRenameDialog::SaveTemplatesToDisk() const
         text += L"casemode=" + std::to_wstring(item.caseMode) + L"\r\n";
         text += L"sortmode=" + std::to_wstring(item.sortMode) + L"\r\n";
         text += std::wstring(L"reverse=") + (item.sortReverse ? L"1" : L"0") + L"\r\n";
+        text += std::wstring(L"cnnumeral=") + (item.cnNumeralToArabic ? L"1" : L"0") + L"\r\n";
         text += L"---\r\n";
     }
 
@@ -1869,7 +1887,8 @@ static bool SameRules(const RenameTemplate& a, const RenameTemplate& b)
            a.extValue == b.extValue &&
            a.caseMode == b.caseMode &&
            a.sortMode == b.sortMode &&
-           a.sortReverse == b.sortReverse;
+           a.sortReverse == b.sortReverse &&
+           a.cnNumeralToArabic == b.cnNumeralToArabic;
 }
 
 // 这套规则是不是"全默认"（等于什么都没设）。
@@ -1892,7 +1911,8 @@ static bool IsDefaultRules(const RenameTemplate& tpl)
            tpl.extValue.empty() &&
            tpl.caseMode == 0 &&
            tpl.sortMode == 0 &&
-           !tpl.sortReverse;
+           !tpl.sortReverse &&
+           !tpl.cnNumeralToArabic;
 }
 
 bool BatchRenameDialog::HasSlotChanges() const
@@ -2328,6 +2348,10 @@ void BatchRenameDialog::CaptureCurrentRules(RenameRules& out) const
     out.includeExt = (m_hIncludeExt != nullptr) &&
                      (::SendMessageW(m_hIncludeExt, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
+    // 替换中文序列：章节中文数字转阿拉伯数字
+    out.cnNumeralToArabic = (m_hCnNumeral != nullptr) &&
+                            (::SendMessageW(m_hCnNumeral, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
     // 查找方式：0 普通查找 / 1~9 内置正则 / 10 自定义正则
     out.regexPreset = m_regexPreset;
 
@@ -2410,6 +2434,11 @@ void BatchRenameDialog::ApplyTemplateToControls(const RenameTemplate& tpl)
     {
         ::SendMessageW(m_hIncludeExt, BM_SETCHECK,
                        tpl.includeExt ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (m_hCnNumeral != nullptr)
+    {
+        ::SendMessageW(m_hCnNumeral, BM_SETCHECK,
+                       tpl.cnNumeralToArabic ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     // 查找方式：只认 0（普通）/ 10（自定义）/ 表里的写法，其它（比如老文件里的怪值）一律当普通查找
     {
@@ -2971,6 +3000,18 @@ void BatchRenameDialog::BuildPreviewRows(bool scanDisk)
             order[i] = i;
         }
 
+        // 文件名排序前先把每项的章节序号解析一次缓存起来：
+        // 排序是 O(N log N) 次比较，避免每次比较都重新解析中文数字；-1 = 没有章节号。
+        std::vector<long long> chapterOrder(m_items.size(), -1);
+        for (size_t i = 0; i < m_items.size(); ++i)
+        {
+            long long value = 0;
+            if (ExtractChapterOrder(m_items[i].name, value))
+            {
+                chapterOrder[i] = value;
+            }
+        }
+
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t left, size_t right)
                          {
@@ -2989,9 +3030,20 @@ void BatchRenameDialog::BuildPreviewRows(bool scanDisk)
                                  less = (a.size < b.size);
                                  break;
 
-                             default:  // 文件名（不分大小写）
-                                 less = (::_wcsicmp(a.name.c_str(), b.name.c_str()) < 0);
+                             default:  // 文件名：双方都有章节号按序号比，否则回退自然排序
+                             {
+                                 const long long oa = chapterOrder[left];
+                                 const long long ob = chapterOrder[right];
+                                 if (oa >= 0 && ob >= 0)
+                                 {
+                                     less = (oa < ob);
+                                 }
+                                 else
+                                 {
+                                     less = (::StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0);
+                                 }
                                  break;
+                             }
                              }
 
                              return less;
@@ -3791,7 +3843,7 @@ void BatchRenameDialog::SetRunningUi(bool running)
     const HWND controls[] =
     {
         m_hPrefix, m_hSuffix, m_hFind, m_hReplace, m_hReplaceMode, m_hReplaceCount,
-        m_hCaseSensitive, m_hIncludeExt,
+        m_hCaseSensitive, m_hIncludeExt, m_hCnNumeral,
         m_hNumberEnable, m_hNumberReplace, m_hNumberStart, m_hNumberStep, m_hNumberDigits,
         m_hNumberPos, m_hNumberSep, m_hExtMode, m_hExtValue, m_hCaseMode,
         m_hSortMode, m_hSortReverse, m_hList, m_hRenameEdit
@@ -4235,9 +4287,10 @@ LRESULT BatchRenameDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         HWND child = reinterpret_cast<HWND>(lParam);
         const int childId = (child != nullptr) ? ::GetDlgCtrlID(child) : 0;
 
-        // 复选框（含扩展名 / 区分大小写 / 加序号 / 替换 / 倒序）也会走这条消息，
+        // 复选框（含扩展名 / 区分大小写 / 替换中文序列 / 加序号 / 替换 / 倒序）也会走这条消息，
         // 但它们没有"填什么"的意思，禁用时只把字压淡、底色始终白（否则会冒灰块）
         const bool isCheckBox = (childId == kIdIncludeExt || childId == kIdCaseSensitive ||
+                                 childId == kIdCnNumeral ||
                                  childId == kIdNumberEnable || childId == kIdNumberReplace ||
                                  childId == kIdSortReverse);
 

@@ -251,6 +251,7 @@ private:
     HWND m_hReplaceCount = nullptr; // 替换几处（选「替换全部」时灰掉）
     HWND m_hCaseSensitive = nullptr; // 区分大小写（复选框）
     HWND m_hIncludeExt = nullptr;   // 含扩展名（复选框：查找替换是否连扩展名一起处理）
+    HWND m_hCnNumeral = nullptr;    // 替换中文序列（复选框：章节中文数字转阿拉伯数字）
 
     // 查找方式（不再用下拉框，改成「普通 / 正则」按钮 + 弹出菜单）：
     // 0 = 普通查找；1~9 = 内置正则；10 = 自定义正则

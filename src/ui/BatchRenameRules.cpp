@@ -113,6 +113,192 @@ std::wstring FormatNumber(long long value, int digits)
 }
 
 // ----------------------------------------------------------------------------
+// 中文数字 → 整数（章节号转换 / 排序提取共用）
+//
+// 覆盖范围：
+//   · 个位数：零〇一壹二贰三叁四伍五陆六柒七捌八玖九
+//   · 单位：十拾廿(二十)卅(三十)百佰千仟万
+//   · 常见组合：十、十五、二十、二十三、一百零八、一千二百、壹拾贰 …
+// 解析不成词（出现不在表里的字符、或结果为 0）时 ok = false，调用方保留原样。
+// ----------------------------------------------------------------------------
+
+// 单个中文数字字符对应的个数值；不是个位数返回 -1
+int ChineseDigitValue(wchar_t ch)
+{
+    switch (ch)
+    {
+    case L'零': case L'〇': return 0;
+    case L'一': case L'壹': return 1;
+    case L'二': case L'贰': return 2;
+    case L'三': case L'叁': return 3;
+    case L'四': case L'肆': return 4;
+    case L'五': case L'伍': return 5;
+    case L'六': case L'陆': return 6;
+    case L'七': case L'柒': return 7;
+    case L'八': case L'捌': return 8;
+    case L'九': case L'玖': return 9;
+    default: return -1;
+    }
+}
+
+// 是不是中文数字片段里允许出现的字符（个位数 + 单位字）
+bool IsChineseNumeralChar(wchar_t ch)
+{
+    if (ChineseDigitValue(ch) >= 0)
+    {
+        return true;
+    }
+
+    switch (ch)
+    {
+    case L'十': case L'拾': case L'廿': case L'卅':
+    case L'百': case L'佰': case L'千': case L'仟': case L'万':
+        return true;
+    default:
+        return false;
+    }
+}
+
+// 把一段中文数字解析成整数；ok 表示解析成功且结果有效（大于 0）
+long long ParseChineseNumeral(const std::wstring& text, bool& ok)
+{
+    ok = false;
+    if (text.empty())
+    {
+        return 0;
+    }
+
+    long long total   = 0;   // 万位以上已累计的部分
+    long long section = 0;   // 万位以内当前段
+    long long number  = 0;   // 最近一个个位数
+    bool      any     = false;
+
+    for (wchar_t ch : text)
+    {
+        const int digit = ChineseDigitValue(ch);
+        if (digit >= 0)
+        {
+            number = digit;
+            any    = true;
+            continue;
+        }
+
+        switch (ch)
+        {
+        case L'十': case L'拾':
+            section += (number == 0 ? 1 : number) * 10;
+            number = 0; any = true; break;
+        case L'廿':
+            section += 20; number = 0; any = true; break;
+        case L'卅':
+            section += 30; number = 0; any = true; break;
+        case L'百': case L'佰':
+            section += (number == 0 ? 1 : number) * 100;
+            number = 0; any = true; break;
+        case L'千': case L'仟':
+            section += (number == 0 ? 1 : number) * 1000;
+            number = 0; any = true; break;
+        case L'万':
+            total += (section + number) * 10000;
+            section = 0; number = 0; any = true; break;
+        default:
+            return 0;   // 出现不在表里的字符：整段放弃，保留原样
+        }
+    }
+
+    const long long result = total + section + number;
+    ok = any && result > 0;
+    return ok ? result : 0;
+}
+
+// 章节后缀字表：章 / 节 / 回 / 集 / 卷 / 部 / 篇 / 话 / 条
+constexpr const wchar_t* kChapterSuffixes = L"章节回集卷部篇话条";
+
+// 在 text 里找第一个「第<中文数字><后缀>」模式，返回章节序号；找不到返回 false
+bool FindChapterOrder(const std::wstring& text, long long& order)
+{
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] != L'第')
+        {
+            continue;
+        }
+
+        const size_t numStart = i + 1;
+        size_t       j        = numStart;
+        while (j < text.size() && IsChineseNumeralChar(text[j]))
+        {
+            ++j;
+        }
+
+        if (j > numStart && j < text.size() &&
+            std::wstring(kChapterSuffixes).find(text[j]) != std::wstring::npos)
+        {
+            bool ok    = false;
+            const long long value =
+                ParseChineseNumeral(text.substr(numStart, j - numStart), ok);
+            if (ok)
+            {
+                order = value;
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// 把文本里所有「第<中文数字><后缀>」就地转成「第<阿拉伯数字><后缀>」
+std::wstring ConvertChapterNumerals(const std::wstring& text)
+{
+    std::wstring out;
+    out.reserve(text.size());
+
+    size_t i = 0;
+    while (i < text.size())
+    {
+        if (text[i] != L'第')
+        {
+            out += text[i];
+            ++i;
+            continue;
+        }
+
+        const size_t numStart = i + 1;
+        size_t       j        = numStart;
+        while (j < text.size() && IsChineseNumeralChar(text[j]))
+        {
+            ++j;
+        }
+
+        bool matched = false;
+        if (j > numStart && j < text.size() &&
+            std::wstring(kChapterSuffixes).find(text[j]) != std::wstring::npos)
+        {
+            bool ok    = false;
+            const long long value =
+                ParseChineseNumeral(text.substr(numStart, j - numStart), ok);
+            if (ok)
+            {
+                out += L"第";
+                out += std::to_wstring(value);
+                out += text[j];
+                i       = j + 1;
+                matched = true;
+            }
+        }
+
+        if (!matched)
+        {
+            out += text[i];
+            ++i;
+        }
+    }
+
+    return out;
+}
+
+// ----------------------------------------------------------------------------
 // 正则：编译一次缓存起来
 //
 // 每敲一个字符都要把整张表重算一遍，如果每次都现场编译正则，
@@ -158,6 +344,11 @@ bool EnsureRegexCompiled(const std::wstring& pattern)
 bool IsRenameRegexValid(const std::wstring& pattern)
 {
     return EnsureRegexCompiled(pattern);
+}
+
+bool ExtractChapterOrder(const std::wstring& name, long long& order)
+{
+    return FindChapterOrder(name, order);
 }
 
 std::wstring ComputeNewName(const RenameRules& rules, std::size_t index,
@@ -343,6 +534,13 @@ std::wstring ComputeNewName(const RenameRules& rules, std::size_t index,
             rebuilt += working.substr(cursor);
             working = rebuilt;
         }
+    }
+
+    // 1.5) 替换中文序列：章节里的中文数字就地转阿拉伯数字（查找替换之后、大小写之前）。
+    //      只认「第X章/节/回/集/卷/部/篇/话/条」模式；扩展名里不会出现该模式，天然不碰扩展名。
+    if (rules.cnNumeralToArabic)
+    {
+        working = ConvertChapterNumerals(working);
     }
 
     // 2) 大小写（作用范围跟查找替换一致）
