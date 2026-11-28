@@ -3591,6 +3591,11 @@ void BatchRenameDialog::BeginNameEdit(int row)
         ::SetWindowLongPtrW(m_hNameEdit, GWLP_WNDPROC,
                             reinterpret_cast<LONG_PTR>(NameEditProc)));
 
+    // 新建子窗口没有自动排到 z-order 顶部，会被下面的列表压住：点击先命中列表，
+    // 编辑框收不到鼠标。这里显式置顶，让编辑框盖在列表之上接收点击。
+    ::SetWindowPos(m_hNameEdit, HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
     ::SetFocus(m_hNameEdit);
     ::SendMessageW(m_hNameEdit, EM_SETSEL, 0, -1);   // 全选，直接打字就覆盖原内容
 }
@@ -3770,6 +3775,7 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
         break;
 
     case WM_KILLFOCUS:
+    {
         // 失焦收尾不在这里当场销毁自己：排到消息队列后面，由父窗口收到
         // kMsgCommitNameEdit 再提交关闭。在焦点变更过程中同步拆窗会引发重入，
         // 表现为点进框内也被误当成确认关掉。
@@ -3781,6 +3787,7 @@ LRESULT CALLBACK BatchRenameDialog::NameEditProc(HWND hWnd, UINT msg, WPARAM wPa
                           reinterpret_cast<WPARAM>(hWnd), 0);
         }
         break;
+    }
     }
 
     if (self != nullptr && self->m_oldNameEditProc != nullptr)
