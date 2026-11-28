@@ -3563,21 +3563,20 @@ void BatchRenameDialog::BeginNameEdit(int row)
         return;
     }
 
-    // 子项矩形相对列表客户区；子控件创建坐标相对父窗口客户区。
-    // 列表原点取客户区左上角（ClientToScreen），避免把窗口边框/滚动条宽度算进去；
-    // 再按列表文字的格内缩进补少量偏移，让输入框里的文字对齐列表原文字位置。
-    POINT listOrg = { 0, 0 };
-    ::ClientToScreen(m_hList, &listOrg);
-    ::ScreenToClient(m_hWnd, &listOrg);
+    // 子项矩形相对列表客户区；编辑框作为列表的子控件，坐标直接用列表客户区坐标，
+    // 不再换算到对话框客户区。缩进 2px 让文字对齐列表原文字位置。
+    const int editX = rect.left + 2;
+    const int editY = rect.top + 2;
+    const int editW = (rect.right - rect.left) - 2;
+    const int editH = (rect.bottom - rect.top) - 2;
 
-    const int editX = listOrg.x + rect.left + 2;
-    const int editY = listOrg.y + rect.top + 2;
-
+    // 父窗口挂到列表上：编辑框是列表的子控件，天然盖在单元格之上接收鼠标，
+    // 不靠 SetWindowPos 置顶压层级（置顶会把全选蓝底的首帧破坏掉）。
     m_hNameEdit = ::CreateWindowExW(0, L"EDIT", stem.c_str(),
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NOHIDESEL,
                                     editX, editY,
-                                    (rect.right - rect.left) - 2, (rect.bottom - rect.top) - 2,
-                                    m_hWnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+                                    editW, editH,
+                                    m_hList, nullptr, ::GetModuleHandleW(nullptr), nullptr);
 
     if (m_hNameEdit == nullptr)
     {
@@ -3594,19 +3593,6 @@ void BatchRenameDialog::BeginNameEdit(int row)
     // 先把焦点交进去、文字整段全选（一打字就覆盖原名），焦点态和选区先落定。
     ::SetFocus(m_hNameEdit);
     ::SendMessageW(m_hNameEdit, EM_SETSEL, 0, -1);
-
-    // 新建子窗口没有自动排到 z-order 顶部，会被下面的列表压住：点击先命中列表，
-    // 编辑框收不到鼠标。这里显式置顶，让编辑框盖在列表之上接收点击。
-    // 置顶放在焦点 / 选区落定之后：置顶带 SWP_NOACTIVATE（不激活窗口），
-    // 不掺和焦点提交，只换层叠位置。
-    ::SetWindowPos(m_hNameEdit, HWND_TOP, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    // 焦点 / 选区虽已就位，但全选高亮卡在当前消息嵌套里没落上首帧（置顶触发的
-    // 位置 / 绘制流程把首帧按无选区落了画）。这里不擦背景强制重绘一次并同步画出，
-    // 让全选蓝底当场显示，不用等鼠标移动带来下一次重绘。
-    ::InvalidateRect(m_hNameEdit, nullptr, FALSE);
-    ::UpdateWindow(m_hNameEdit);
 }
 
 void BatchRenameDialog::CommitNameEdit()
