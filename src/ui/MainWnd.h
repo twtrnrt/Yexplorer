@@ -287,8 +287,18 @@ private:
     // 优先 Windows Terminal，没有就退回 cmd.exe
     void DoOpenTerminalIn(const std::wstring& folderPath);
 
-    // ---- 后台执行文件操作（避免复制大文件时界面卡住）----
-    void RunFileOperationAsync(std::function<HRESULT()> operation);
+    // ---- 后台文件作业（复制 / 移动 / 删除可并发，避免大文件卡住界面）----
+    struct FileOperationJob;   // 完整定义见下方「后台文件作业状态」区
+
+    // 发起一个后台作业。上下文由 job 自带，不再共用全局成员。
+    // 返回 false = 已达并发上限，本次被拒绝（内部已弹提示框）。
+    bool StartFileOperation(std::shared_ptr<FileOperationJob> job,
+                            std::function<HRESULT()> operation);
+
+    // 是否还有作业在跑（撤销 / 刷新防抖等判断用）
+    bool AnyOperationRunning();
+    // 是否已有一个「虚拟文件粘贴」在跑（这类进度条是单例，不能并发）
+    bool VirtualPasteRunning();
 
     // ---- 拖放：接收别的程序拖进来的文件 ----
     void RegisterDropTargets();      // 列表 + 左栏 + 地址栏 + 标签栏都注册
@@ -550,7 +560,7 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void HandleTempRootEnumerationFailure(const std::wstring& missingPath);
 
     // 后台文件操作完成（复制 / 移动 / 删除）：收进度、记撤销、局部更新列表
-    void OnOperationDone(HRESULT hr);
+    void OnOperationDone(HRESULT hr, int jobId);
 
     // 双击条目
     void OnItemActivated(size_t index);
@@ -662,9 +672,6 @@ private:
     // 好处是实现简单可靠；代价是不能和资源管理器互相复制粘贴（二期可扩展）
     std::vector<std::wstring> m_clipboardPaths;
     bool                      m_clipboardIsCut = false;
-
-    // 粘贴是"剪切"时，操作成功后要清空剪贴板；成功前不动，失败还能重试
-    bool                      m_clearClipboardWhenDone = false;
 
     // ---- 数据 ----
     shell::IconCache   m_iconCache;
@@ -828,9 +835,14 @@ private:
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;
 
-    // ---- 后台文件操作状态（复制大文件时界面不卡住）----
-    std::thread                                  m_operationThread;
-    std::shared_ptr<std::atomic<bool>>           m_operationRunning;
+    // ---- 后台文件作业状态（复制 / 移动 / 删除可并发）----
+    //
+    // 每个作业一个独立上下文（FileOperationJob），不再共用全局成员，
+    // 这样多个作业并发回传时记账 / 摘行不会互相串账。
+    static constexpr int                         kMaxConcurrentOperations = 5;
+    std::mutex                                   m_jobsMutex;
+    std::vector<std::shared_ptr<FileOperationJob>> m_jobs;
+    int                                          m_nextJobId = 0;
 
     // ---- 粘贴「虚拟文件」（远程桌面 / 邮件附件那类只能现场取内容的剪贴板）----
     //
@@ -874,26 +886,34 @@ private:
     // 进度条显示（状态栏子类化 + 自绘 + 任务栏按钮进度）
     PasteProgressBar                             m_pasteBar;
 
-    // 后台线程写完的目标路径清单（只在 PostMessage 之前写一次，界面线程取用）
-    std::shared_ptr<std::vector<std::wstring>>   m_pendingVirtualResults;
-
-    // 同目录复制时后台线程回传的真实副本路径（带「 - 副本」后缀），供撤销记录使用；
-    // 跨目录复制名字不变，留空，入栈段回退到按原名拼。
-    std::shared_ptr<std::vector<std::wstring>>   m_pendingCopyResults;
-
-    // 后台线程给界面留的一句话提示（取消 / 有失败项时弹窗用）
-    std::shared_ptr<std::wstring>                m_pendingVirtualMessage;
-
     // 粘贴虚拟文件（远程桌面那类）。剪贴板里没有这类东西时返回 false。
     bool DoPasteVirtualFiles(const std::wstring& targetDirectory);
 
     // 这次后台操作是干什么的（决定完成后是整表刷新还是局部增删）
     enum class FileOperationKind { None, Copy, Move, Delete };
-    FileOperationKind                            m_lastOperation = FileOperationKind::None;
 
-    // 这次删除是不是"永久删除"（Shift+Delete / Shift+右键）。
-    // 永久删除不记撤销记录（文件已经进不了回收站，记了也还原不了）。
-    bool                                         m_lastOperationPermanent = false;
+    // 一次后台文件作业的完整上下文。
+    //
+    // 以前这些信息散在几个全局成员里，单作业时没问题；一旦并发，
+    // 后发起的作业会覆盖全局成员，先完成的作业回传就会挂错账。
+    // 现在每个作业自带一份，回传时按作业 ID 取自己的上下文。
+    struct FileOperationJob
+    {
+        int                                          id = 0;
+        FileOperationKind                           kind = FileOperationKind::None;
+        bool                                         permanent = false;            // 删除是否永久删除（不进回收站）
+        bool                                         clearClipboardWhenDone = false; // 剪切成功后清空剪贴板
+        bool                                         virtualPaste = false;          // 远程桌面那类虚拟文件粘贴
+        std::vector<std::wstring>                    sourcePaths;
+        std::wstring                                 targetDirectory;
+        std::shared_ptr<std::vector<std::wstring>>   copyResults;      // 同目录副本的真实路径（带「 - 副本」后缀）
+        std::shared_ptr<std::vector<std::wstring>>   virtualResults;   // 虚拟粘贴写出的目标路径
+        std::shared_ptr<std::wstring>                virtualMessage;   // 虚拟粘贴失败 / 取消提示
+
+        std::thread                                  thread;
+        std::atomic<bool>                            running{ true };
+        HRESULT                                      result = E_FAIL;
+    };
 
     // 复制/移动完成后的那次刷新，是否要把"新出现的项"选中（和资源管理器一致）
     bool                                         m_selectNewAfterEnum = false;
@@ -910,14 +930,9 @@ private:
     // ----------------------------------------------------------------
     bool                                         m_currentIsContainer = false;
 
-    std::vector<std::wstring>                    m_operationPaths;   // 操作涉及的路径
-
     // 上次给「此电脑」排分组标题时用的"一行几格"。
     // 窗口宽度一变这个数就变，RefreshThisPcGrouping 拿它做比较。
     int                                          m_thisPcPerRow = 0;
-
-    // 这次粘贴的目标目录（撤销「复制/移动」时要对着它算"操作后在哪"）
-    std::wstring                                 m_operationTargetDirectory;
 
     // ---- 排序状态 ----
     int                                          m_sortColumn    = 0;      // 0 名称 1 日期 2 类型 3 大小

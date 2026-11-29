@@ -354,8 +354,7 @@ static bool CompareEntries(const shell::ShellEntry& left,
 // ============================================================================
 
 MainWindow::MainWindow()
-    : m_operationRunning(std::make_shared<std::atomic<bool>>(false)),
-      m_pasteCancelRequested(std::make_shared<std::atomic<bool>>(false))
+    : m_pasteCancelRequested(std::make_shared<std::atomic<bool>>(false))
 {
     // 把排序规则交给列表控件：新建文件夹后要按这个规则插到正确位置
     m_fileListView.SetComparator([this](const shell::ShellEntry& left, const shell::ShellEntry& right)
@@ -372,10 +371,16 @@ MainWindow::~MainWindow()
         m_enumThread.join();
     }
 
-    // 等后台文件操作收尾（大文件正在复制时会等它结束，或者用户在进度框点了取消）
-    if (m_operationThread.joinable())
+    // 等所有后台文件作业收尾（大文件正在复制时会等它结束，或者用户在进度框点了取消）
     {
-        m_operationThread.join();
+        std::lock_guard<std::mutex> lock(m_jobsMutex);
+        for (auto& job : m_jobs)
+        {
+            if (job->thread.joinable())
+            {
+                job->thread.join();
+            }
+        }
     }
 
     // 等后台「新建」项枚举收尾，再把菜单图标的取图线程收掉
@@ -1575,7 +1580,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     // 后台文件操作完成（复制 / 移动 / 删除）
     // --------------------------------------------------------------
     case WM_APP_OPERATION_DONE:
-        OnOperationDone(static_cast<HRESULT>(static_cast<LONG_PTR>(wParam)));
+        OnOperationDone(static_cast<HRESULT>(static_cast<LONG_PTR>(wParam)),
+                         static_cast<int>(lParam));
         return 0;
 
     // --------------------------------------------------------------
@@ -1683,7 +1689,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             ::KillTimer(m_hWnd, kFolderChangeTimerId);
 
             // 有文件操作正在进行：先不刷（操作结束那一刻会自己刷一次）
-            if (m_operationRunning->load())
+            if (AnyOperationRunning())
             {
                 Logger::Info(L"目录有变化，但文件操作正在进行，等操作结束后再刷");
                 return 0;
@@ -1769,14 +1775,40 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 // 原来整段内联在 HandleMessage 的 WM_APP_OPERATION_DONE 分支里（约 140 行），
 // 抽出来以后消息分发只留一行，这段逻辑也能单独读、单独改。
 // ----------------------------------------------------------------------------
-void MainWindow::OnOperationDone(HRESULT hr)
+void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 {
+    // 按作业 ID 取出本次作业上下文，并从在跑列表里摘掉
+    std::shared_ptr<FileOperationJob> job;
+    {
+        std::lock_guard<std::mutex> lock(m_jobsMutex);
+        for (auto it = m_jobs.begin(); it != m_jobs.end(); ++it)
+        {
+            if ((*it)->id == jobId)
+            {
+                job = *it;
+                m_jobs.erase(it);
+                break;
+            }
+        }
+    }
+
+    if (!job)
+    {
+        Logger::Warn(L"操作完成消息找不到对应作业，jobId=" + std::to_wstring(jobId));
+        return;
+    }
+
+    // 线程此时已结束，join 回收资源（不阻塞）
+    if (job->thread.joinable())
+    {
+        job->thread.join();
+    }
 
     // ------------------------------------------------------------
     // 如果是"粘贴虚拟文件"（远程桌面那类），先把进度显示收掉：
     // 状态栏要退回"N 个项目"，进度文案和 ESC 取消都要复位
     // ------------------------------------------------------------
-    const bool wasVirtualPaste = m_pasteInProgress.load();
+    const bool wasVirtualPaste = job->virtualPaste;
 
     if (wasVirtualPaste)
     {
@@ -1792,7 +1824,7 @@ void MainWindow::OnOperationDone(HRESULT hr)
     if (SUCCEEDED(hr))
     {
         // 剪切成功：剪贴板清空，避免再粘一次；其他情况剪贴板保持不变
-        if (m_clearClipboardWhenDone)
+        if (job->clearClipboardWhenDone)
         {
             m_clipboardPaths.clear();
             m_clipboardIsCut = false;
@@ -1803,41 +1835,41 @@ void MainWindow::OnOperationDone(HRESULT hr)
 
         // 记进撤销栈（操作成功才记，失败/取消不留记录）
         // 永久删除例外：文件已经绕过回收站，没法还原，记了也是假的撤销
-        if (m_lastOperation == FileOperationKind::Delete && !m_lastOperationPermanent)
+        if (job->kind == FileOperationKind::Delete && !job->permanent)
         {
             UndoRecord record;
             record.kind        = UndoKind::Delete;
-            record.beforePaths = m_operationPaths;   // 原路径：撤销时按它从回收站还原
+            record.beforePaths = job->sourcePaths;   // 原路径：撤销时按它从回收站还原
             PushUndoRecord(record);
         }
-        else if (m_lastOperation == FileOperationKind::Move ||
-                 m_lastOperation == FileOperationKind::Copy)
+        else if (job->kind == FileOperationKind::Move ||
+                 job->kind == FileOperationKind::Copy)
         {
             UndoRecord record;
-            record.kind        = (m_lastOperation == FileOperationKind::Move) ? UndoKind::Move
-                                                                              : UndoKind::Copy;
-            record.beforePaths = m_operationPaths;
+            record.kind        = (job->kind == FileOperationKind::Move) ? UndoKind::Move
+                                                                          : UndoKind::Copy;
+            record.beforePaths = job->sourcePaths;
 
-            if (m_pendingVirtualResults != nullptr)
+            if (job->virtualResults != nullptr)
             {
                 // 虚拟文件粘贴：源在远程电脑上，本机只有"粘到哪了"，
                 // 所以撤销就是按这些目标路径删掉（UndoKind::Copy 的逻辑正好是这个）
-                record.afterPaths = *m_pendingVirtualResults;
+                record.afterPaths = *job->virtualResults;
             }
-            else if (m_pendingCopyResults != nullptr && !m_pendingCopyResults->empty())
+            else if (job->copyResults != nullptr && !job->copyResults->empty())
             {
                 // 同目录复制：副本被自动加了「 - 副本」后缀，按后台回传的真实路径删，
                 // 拿原名拼会误删到原版。
-                record.afterPaths = *m_pendingCopyResults;
+                record.afterPaths = *job->copyResults;
             }
             else
             {
-                for (const std::wstring& source : m_operationPaths)
+                for (const std::wstring& source : job->sourcePaths)
                 {
                     // 操作完成后这一项在目标目录里；用户中途改名会导致找不到，
                     // 撤销时那种项就静默跳过，不影响其它项
                     record.afterPaths.push_back(
-                        JoinDirectoryFile(m_operationTargetDirectory, FileNameOf(source)));
+                        JoinDirectoryFile(job->targetDirectory, FileNameOf(source)));
                 }
             }
 
@@ -1855,16 +1887,10 @@ void MainWindow::OnOperationDone(HRESULT hr)
     }
 
     // 虚拟文件粘贴：失败/取消/部分失败时给用户一句明确提示（日志里有细节）
-    if (wasVirtualPaste && m_pendingVirtualMessage != nullptr && !m_pendingVirtualMessage->empty())
+    if (wasVirtualPaste && job->virtualMessage != nullptr && !job->virtualMessage->empty())
     {
-        ::MessageBoxW(m_hWnd, m_pendingVirtualMessage->c_str(), L"粘贴", MB_OK | MB_ICONWARNING);
+        ::MessageBoxW(m_hWnd, job->virtualMessage->c_str(), L"粘贴", MB_OK | MB_ICONWARNING);
     }
-
-    m_pendingVirtualResults.reset();
-    m_pendingVirtualMessage.reset();
-    m_pendingCopyResults.reset();
-
-    m_clearClipboardWhenDone = false;
 
     // 粘贴完成后取消"被剪切"的淡化显示
     m_fileListView.SetCutPaths({});
@@ -1875,13 +1901,13 @@ void MainWindow::OnOperationDone(HRESULT hr)
     //   移动 → 如果当前目录正好是源目录，把搬走的行摘掉
     //   其余（复制/移动完成）→ 重新枚举一次，但只重绘变化的部分
     // ------------------------------------------------------------
-    if (SUCCEEDED(hr) && m_lastOperation == FileOperationKind::Delete)
+    if (SUCCEEDED(hr) && job->kind == FileOperationKind::Delete)
     {
-        for (const auto& path : m_operationPaths)
+        for (const auto& path : job->sourcePaths)
         {
             m_fileListView.RemoveItemByPath(path);
         }
-        Logger::Info(L"删除后局部移除 " + std::to_wstring(m_operationPaths.size()) + L" 行（未重扫目录）");
+        Logger::Info(L"删除后局部移除 " + std::to_wstring(job->sourcePaths.size()) + L" 行（未重扫目录）");
         UpdateTitle();
         UpdateStatusBar();
 
@@ -1891,11 +1917,11 @@ void MainWindow::OnOperationDone(HRESULT hr)
     else
     {
         // 移动：源目录里已经搬走的项，从列表上摘掉
-        if (SUCCEEDED(hr) && m_lastOperation == FileOperationKind::Move)
+        if (SUCCEEDED(hr) && job->kind == FileOperationKind::Move)
         {
             std::wstring currentDirectory = m_history.Current();
 
-            for (const auto& path : m_operationPaths)
+            for (const auto& path : job->sourcePaths)
             {
                 std::wstring parent = NavigationHistory::ParentPath(path);
                 if (_wcsicmp(parent.c_str(), currentDirectory.c_str()) == 0)
@@ -1921,14 +1947,11 @@ void MainWindow::OnOperationDone(HRESULT hr)
     // 复制/移动的目标目录若也被其他标签开着，那份缓存同样已过期，一并清掉（方案一）。
     // 当前目录（源端）在上面的刷新流程里已经兜底清理过，这里只补另一端。
     if (SUCCEEDED(hr) &&
-        (m_lastOperation == FileOperationKind::Copy || m_lastOperation == FileOperationKind::Move) &&
-        !m_operationTargetDirectory.empty())
+        (job->kind == FileOperationKind::Copy || job->kind == FileOperationKind::Move) &&
+        !job->targetDirectory.empty())
     {
-        InvalidateOtherTabCaches(m_operationTargetDirectory);
+        InvalidateOtherTabCaches(job->targetDirectory);
     }
-
-    m_lastOperation = FileOperationKind::None;
-    m_lastOperationPermanent = false;
 }
 
 // ----------------------------------------------------------------------------
@@ -3925,16 +3948,10 @@ void MainWindow::StartEnumeration(const std::wstring& path)
         m_enumThread.join();
     }
 
-    // 等后台文件操作收尾（大文件正在复制时会等它结束，或者用户在进度框点了取消）
-    //
-    // 例外：粘贴「虚拟文件」（远程桌面那类）不等。
-    // 那种粘贴大文件可能要几分钟，等它等于用户一点"切到别的目录"就整个卡住。
-    // 它写的是"开始粘贴时定下的那个目录"，跟用户现在看哪个目录无关；
-    // 写完自己会发 WM_APP_OPERATION_DONE 刷新，不会留下不一致。
-    if (m_operationThread.joinable() && !m_pasteInProgress.load())
-    {
-        m_operationThread.join();
-    }
+    // 不再等待后台文件作业收尾：复制 / 移动 / 删除在各自线程跑，
+    // 导航、开标签、切标签都不该被它堵住。作业完成会自己发
+    // WM_APP_OPERATION_DONE 刷新当前目录；写盘途中枚举可能看到中间态，
+    // 半成品的过滤 / 冻结口径后续阶段再处理。
     m_enumToken.Reset();
 
     {
@@ -4286,22 +4303,22 @@ void MainWindow::DoPaste()
 
     HWND owner = m_hWnd;
 
+    auto job = std::make_shared<FileOperationJob>();
+    job->kind                   = isCut ? FileOperationKind::Move : FileOperationKind::Copy;
+    job->sourcePaths            = paths;
+    job->targetDirectory        = targetDirectory;
     // 剪切的话，等操作真的成功了再清空剪贴板（失败还能重试）
-    m_clearClipboardWhenDone = isCut;
-
-    m_lastOperation  = isCut ? FileOperationKind::Move : FileOperationKind::Copy;
-    m_operationPaths = paths;
-    m_operationTargetDirectory = targetDirectory;   // 撤销时要按这个目录算"粘贴到哪了"
+    job->clearClipboardWhenDone = isCut;
 
     // 复制时由后台线程回传真实副本路径（同目录复制带「 - 副本」后缀），供撤销记录用；
     // 剪切不涉及副本，置空，避免上一次复制的残留被误用。
     auto copyResults = std::make_shared<std::vector<std::wstring>>();
-    m_pendingCopyResults = isCut ? nullptr : copyResults;
+    job->copyResults = isCut ? nullptr : copyResults;
 
     Logger::Info(L"开始粘贴 " + std::to_wstring(paths.size()) + L" 项到 " + targetDirectory +
                  (isCut ? L"（移动）" : L"（复制）"));
 
-    RunFileOperationAsync([paths, targetDirectory, owner, isCut, copyResults]() -> HRESULT
+    StartFileOperation(job, [paths, targetDirectory, owner, isCut, copyResults]() -> HRESULT
     {
         return isCut
                ? shellops::MoveItems(paths, targetDirectory, owner)
@@ -4336,11 +4353,10 @@ bool MainWindow::DoPasteVirtualFiles(const std::wstring& targetDirectory)
         return false;
     }
 
-    // 同一时间只允许一个文件操作。通用那条路（RunFileOperationAsync）也有同样的检查，
-    // 这里提前拦一下，免得把"剪贴板里没有文件"这种误导日志写进去
-    if (m_operationRunning != nullptr && m_operationRunning->load())
+    // 这类粘贴的进度条是单例，已有一个在跑就不再并发（避免两个进度互相盖）
+    if (VirtualPasteRunning())
     {
-        Logger::Warn(L"上一个文件操作还没结束，本次粘贴忽略");
+        Logger::Warn(L"上一个虚拟文件粘贴还没结束，本次粘贴忽略");
         return true;
     }
 
@@ -4351,8 +4367,8 @@ bool MainWindow::DoPasteVirtualFiles(const std::wstring& targetDirectory)
     }
 
     // 撤销记录要用的"操作后在哪"，由后台线程填；先挂一个空的
-    m_pendingVirtualResults     = std::make_shared<std::vector<std::wstring>>();
-    m_pendingVirtualMessage     = std::make_shared<std::wstring>();
+    auto virtualResults = std::make_shared<std::vector<std::wstring>>();
+    auto virtualMessage = std::make_shared<std::wstring>();
 
     // 进度条要用的数据：清单每项字节数 + 已写字节。都由后台线程填
     m_pasteItemSizes = std::make_shared<std::vector<LONGLONG>>();
@@ -4360,11 +4376,12 @@ bool MainWindow::DoPasteVirtualFiles(const std::wstring& targetDirectory)
 
     // 远程剪贴板不传"剪切"语义（源文件还在远程电脑上），一律按复制处理，
     // 也不清空剪贴板（用户可能还想粘第二次）
-    m_lastOperation            = FileOperationKind::Copy;
-    m_lastOperationPermanent   = false;
-    m_clearClipboardWhenDone   = false;
-    m_operationPaths.clear();                       // 没有源路径可记
-    m_operationTargetDirectory = targetDirectory;
+    auto job = std::make_shared<FileOperationJob>();
+    job->kind            = FileOperationKind::Copy;
+    job->virtualPaste    = true;
+    job->targetDirectory = targetDirectory;
+    job->virtualResults  = virtualResults;
+    job->virtualMessage  = virtualMessage;
 
     // 状态栏切成进度显示（左文字 / 条 / 右文字），把 ESC 取消打开，
     // 任务栏按钮上也挂一条进度（切到别的程序也能看到剩多少）
@@ -4376,18 +4393,18 @@ bool MainWindow::DoPasteVirtualFiles(const std::wstring& targetDirectory)
     HWND                                      notifyWindow = m_hWnd;
     const std::wstring                        target       = targetDirectory;
     std::shared_ptr<std::atomic<bool>>        cancelFlag   = m_pasteCancelRequested;
-    std::shared_ptr<std::vector<std::wstring>> results     = m_pendingVirtualResults;
-    std::shared_ptr<std::wstring>             messageOut   = m_pendingVirtualMessage;
-    std::shared_ptr<std::vector<LONGLONG>>    itemSizes     = m_pasteItemSizes;
+    std::shared_ptr<std::vector<std::wstring>> results      = virtualResults;
+    std::shared_ptr<std::wstring>             messageOut  = virtualMessage;
+    std::shared_ptr<std::vector<LONGLONG>>    itemSizes    = m_pasteItemSizes;
     std::shared_ptr<std::atomic<LONGLONG>>    doneBytes     = m_pasteDoneBytes;
 
     Logger::Info(L"开始粘贴剪贴板里的虚拟文件（远程桌面那类）到 " + target);
 
-    RunFileOperationAsync([target, notifyWindow, cancelFlag, results, messageOut, itemSizes, doneBytes]() -> HRESULT
+    StartFileOperation(job, [target, notifyWindow, cancelFlag, results, messageOut, itemSizes, doneBytes]() -> HRESULT
     {
         // ------------------------------------------------------------
         // 以下都在后台线程上跑。
-        // RunFileOperationAsync 已经给线程做过 CoInitializeEx(STA)，
+        // StartFileOperation 已经给线程做过 CoInitializeEx(STA)，
         // OleGetClipboard / IDataObject 正需要这个。
         // ------------------------------------------------------------
         shellclip::VirtualFileSession session;
@@ -4923,15 +4940,16 @@ void MainWindow::DoDelete(bool permanent)
     }
 
     // 记下删的是哪些，成功之后直接从列表里摘掉这几行，不用重扫目录
-    m_lastOperation  = FileOperationKind::Delete;
-    m_operationPaths = selected;
+    auto job = std::make_shared<FileOperationJob>();
+    job->kind         = FileOperationKind::Delete;
+    job->sourcePaths  = selected;
     // 永久删除不进撤销栈（文件已经不在回收站里，撤销也还原不了）
-    m_lastOperationPermanent = permanent;
+    job->permanent    = permanent;
 
     Logger::Info(std::wstring(permanent ? L"开始永久删除 " : L"开始删除 ") +
                  std::to_wstring(selected.size()) + L" 项");
 
-    RunFileOperationAsync([selected, owner, permanent]() -> HRESULT
+    StartFileOperation(job, [selected, owner, permanent]() -> HRESULT
     {
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框
         if (permanent)
@@ -4944,35 +4962,50 @@ void MainWindow::DoDelete(bool permanent)
 }
 
 // ============================================================================
-// 后台执行文件操作
+// 后台执行文件操作（多作业并发）
 //
 // 为什么要放后台：
 //   复制 1G 文件要几秒钟，如果直接在界面线程里等，整个窗口就卡住不能点。
-//   交给一条单独线程去等，界面线程照常处理消息，用户能继续浏览别的目录。
-//   操作结束（成功或用户点取消）后，线程往主窗口发一条消息，主窗口刷新列表。
+//   每个作业一条后台 STA 线程去等，界面线程照常处理消息，用户能继续浏览别的目录。
+//   同时在跑的作业最多 kMaxConcurrentOperations 个；操作结束后线程往主窗口
+//   发一条带作业 ID 的消息，主窗口按 ID 取自己的上下文刷新列表、记撤销。
 // ============================================================================
 
-void MainWindow::RunFileOperationAsync(std::function<HRESULT()> operation)
+bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
+                                    std::function<HRESULT()> operation)
 {
-    // 同一时间只允许一个文件操作：两个操作同时弹进度框会互相打架
-    if (m_operationRunning->load())
+    // 统计当前在跑的作业数；达到并发上限就拒绝本次（不排队）
+    int runningCount = 0;
     {
-        Logger::Warn(L"上一个文件操作还没结束，本次请求忽略");
-        return;
+        std::lock_guard<std::mutex> lock(m_jobsMutex);
+        for (const auto& j : m_jobs)
+        {
+            if (j->running.load())
+            {
+                ++runningCount;
+            }
+        }
     }
 
-    // 上一次的线程已经结束了，这里只是把它回收掉
-    if (m_operationThread.joinable())
+    if (runningCount >= kMaxConcurrentOperations)
     {
-        m_operationThread.join();
+        ::MessageBoxW(m_hWnd, L"同时进行的文件操作已达上限（5 个），请等待其中一个完成后再试。",
+                      L"文件操作", MB_OK | MB_ICONINFORMATION);
+        Logger::Warn(L"文件操作并发已达上限，本次请求忽略");
+        return false;
     }
 
-    m_operationRunning->store(true);
+    job->id = ++m_nextJobId;
+    const int    jobId        = job->id;
+    HWND         notifyWindow = m_hWnd;
 
-    HWND                               notifyWindow = m_hWnd;
-    std::shared_ptr<std::atomic<bool>> running      = m_operationRunning;
+    // 先入列表再起线程，避免回传消息到达时作业还没登记
+    {
+        std::lock_guard<std::mutex> lock(m_jobsMutex);
+        m_jobs.push_back(job);
+    }
 
-    m_operationThread = std::thread([operation, notifyWindow, running]()
+    job->thread = std::thread([operation, notifyWindow, job, jobId]()
     {
         // 后台线程要自己初始化 COM（每个线程独立，不能借用主线程的）
         HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -4993,11 +5026,41 @@ void MainWindow::RunFileOperationAsync(std::function<HRESULT()> operation)
             ::CoUninitialize();
         }
 
-        running->store(false);
+        job->result   = result;
+        job->running.store(false);
 
         // 把结果带回界面线程；窗口若已关闭，这条消息会被系统丢弃，不会出问题
-        ::PostMessageW(notifyWindow, WM_APP_OPERATION_DONE, static_cast<WPARAM>(result), 0);
+        ::PostMessageW(notifyWindow, WM_APP_OPERATION_DONE,
+                       static_cast<WPARAM>(result), static_cast<LPARAM>(jobId));
     });
+
+    return true;
+}
+
+bool MainWindow::AnyOperationRunning()
+{
+    std::lock_guard<std::mutex> lock(m_jobsMutex);
+    for (const auto& j : m_jobs)
+    {
+        if (j->running.load())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MainWindow::VirtualPasteRunning()
+{
+    std::lock_guard<std::mutex> lock(m_jobsMutex);
+    for (const auto& j : m_jobs)
+    {
+        if (j->running.load() && j->virtualPaste)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 
@@ -5304,7 +5367,7 @@ void MainWindow::ClearUndoHistory()
 
 void MainWindow::PerformUndo(bool fromKeyboard)
 {
-    if (m_operationRunning != nullptr && m_operationRunning->load())
+    if (AnyOperationRunning())
     {
         Logger::Warn(L"有文件操作正在进行，撤销先不执行");
         return;
@@ -5425,7 +5488,7 @@ void MainWindow::PerformUndo(bool fromKeyboard)
 // ---------------------------------------------------------------------------
 void MainWindow::PerformRedo(bool fromKeyboard)
 {
-    if (m_operationRunning != nullptr && m_operationRunning->load())
+    if (AnyOperationRunning())
     {
         Logger::Warn(L"有文件操作正在进行，恢复先不执行");
         return;
@@ -7678,10 +7741,12 @@ void MainWindow::PerformDropFromOutside(const std::vector<std::wstring>& sources
     // ------------------------------------------------------------
     if (createShortcut)
     {
-        m_lastOperation  = FileOperationKind::Copy;   // 完成后按"复制"的路径刷新
-        m_operationPaths.clear();
+        // 完成后按"复制"的路径刷新；这类操作不记源路径（和原行为一致）
+        auto job = std::make_shared<FileOperationJob>();
+        job->kind            = FileOperationKind::Copy;
+        job->targetDirectory = targetDirectory;
 
-        RunFileOperationAsync([usableSources, targetDirectory]() -> HRESULT
+        StartFileOperation(job, [usableSources, targetDirectory]() -> HRESULT
         {
             HRESULT lastResult = S_OK;
 
@@ -7744,15 +7809,16 @@ void MainWindow::PerformDropFromOutside(const std::vector<std::wstring>& sources
     // ------------------------------------------------------------
     bool isMove = (effect == DROPEFFECT_MOVE);
 
-    m_lastOperation  = isMove ? FileOperationKind::Move : FileOperationKind::Copy;
-    m_operationPaths = usableSources;
-    m_operationTargetDirectory = targetDirectory;   // 撤销时要按这个目录算"放到了哪"
+    auto job = std::make_shared<FileOperationJob>();
+    job->kind            = isMove ? FileOperationKind::Move : FileOperationKind::Copy;
+    job->sourcePaths     = usableSources;
+    job->targetDirectory = targetDirectory;   // 撤销时要按这个目录算"放到了哪"
 
     // 复制时由后台线程回传真实副本路径（同目录复制带「 - 副本」后缀）；移动置空。
     auto copyResults = std::make_shared<std::vector<std::wstring>>();
-    m_pendingCopyResults = isMove ? nullptr : copyResults;
+    job->copyResults = isMove ? nullptr : copyResults;
 
-    RunFileOperationAsync([usableSources, targetDirectory, owner, isMove, copyResults]() -> HRESULT
+    StartFileOperation(job, [usableSources, targetDirectory, owner, isMove, copyResults]() -> HRESULT
     {
         return isMove
                ? shellops::MoveItems(usableSources, targetDirectory, owner)
