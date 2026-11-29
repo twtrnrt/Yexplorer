@@ -31,6 +31,10 @@ const int kCornerRadius   = 6;
 const COLORREF kHotColor      = RGB(240, 240, 240);
 // 拖动落点的高亮：用浅蓝，跟悬停的浅灰区分开，一眼能看出"松手会落到这一段"
 const COLORREF kDropHighlightColor = RGB(204, 232, 255);const COLORREF kSeparatorColor = RGB(120, 120, 120);
+// 路径打不开（枚举失败）时地址栏文字用的红色
+const COLORREF kErrorColor    = RGB(196, 30, 30);
+// 失败时追加在路径后面的提示语
+const wchar_t* kErrorSuffix   = L"：路径异常请检查！";
 
 // 点到线段的距离（画抗锯齿箭头时，用它算出每个像素被线覆盖了多少）
 double DistanceToSegment(double px, double py,
@@ -342,6 +346,9 @@ void AddressBar::SetPath(const std::wstring& path)
 {
     m_path = path;
 
+    // 新导航到一个路径：先清掉上一次可能留下的"打不开"红字状态
+    m_pathError = false;
+
     // 普通磁盘路径：清掉虚拟文件夹的显示名，避免串味。
     // 例外是"整条显示 label"模式（从主文件夹点进文档这种）：
     // 那种情况本来就是「真实路径 + 一个给人看的名字」，名字不能清掉。
@@ -391,6 +398,24 @@ void AddressBar::SetPathWithPrefix(const std::wstring& path,
     SetPath(path);
 }
 
+// ----------------------------------------------------------------------------
+// 标记当前路径打不开（枚举失败）。
+// 只改显示状态：m_path 仍是用户输入的原始路径，所以点进编辑框时填进去的
+// 还是纯路径，不会带上后面那段红字提示。
+// ----------------------------------------------------------------------------
+void AddressBar::SetPathError(bool error)
+{
+    m_pathError = error;
+
+    // 错误态要把后缀拼到段文字后面、整条染红，需要重新切一遍段
+    RebuildSegments();
+
+    if (m_hWnd != nullptr)
+    {
+        ::InvalidateRect(m_hWnd, nullptr, FALSE);
+    }
+}
+
 void AddressBar::RebuildSegments()
 {
     m_segments.clear();
@@ -399,6 +424,17 @@ void AddressBar::RebuildSegments()
     std::wstring p = m_path;
     if (p.empty())
     {
+        return;
+    }
+
+    // 路径打不开（枚举失败）：不切面包屑，整条一段，文字后面追加红字提示。
+    // 点这段不会再跳这个坏路径（在 WM_LBUTTONUP 里拦成进入编辑）。
+    if (m_pathError)
+    {
+        Segment segment;
+        segment.text     = (m_label.empty() ? p : m_label) + kErrorSuffix;
+        segment.fullPath = p;
+        m_segments.push_back(segment);
         return;
     }
 
@@ -709,7 +745,9 @@ void AddressBar::Draw(HDC hdc)
 
     HGDIOBJ oldFont = ::SelectObject(hdc, m_hFont);
     ::SetBkMode(hdc, TRANSPARENT);
-    ::SetTextColor(hdc, ::GetSysColor(COLOR_WINDOWTEXT));
+    // 枚举失败的路径整条标红；省略号仍用灰色
+    const COLORREF textColor = m_pathError ? kErrorColor : ::GetSysColor(COLOR_WINDOWTEXT);
+    ::SetTextColor(hdc, textColor);
 
     int count = static_cast<int>(m_segments.size());
     int sepWidth = Scale(kSeparatorWidth);
@@ -720,7 +758,7 @@ void AddressBar::Draw(HDC hdc)
         ::SetTextColor(hdc, kSeparatorColor);
         ::DrawTextW(hdc, L"\x2026", -1, &m_ellipsisRect,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        ::SetTextColor(hdc, ::GetSysColor(COLOR_WINDOWTEXT));
+        ::SetTextColor(hdc, textColor);
     }
 
     for (int i = 0; i < count; ++i)
@@ -809,6 +847,51 @@ void AddressBar::BeginEditing()
     BeginEditingImpl();
 }
 
+// ----------------------------------------------------------------------------
+// 算编辑框矩形：按字体一行行高定高，在父客户区里垂直居中。
+//
+// 单行 EDIT 控件的文字是贴顶排的、不会自己垂直居中；以前把编辑框铺满整个
+// 地址栏高度，输入文字基线就比平时面包屑（DT_VCENTER 居中）高出一截。
+// 这里高度只取一行字 + 上下内边距，再整体垂直居中，两边基线对齐。
+// ----------------------------------------------------------------------------
+void AddressBar::ComputeEditGeometry(RECT& rect) const
+{
+    RECT clientRect = {};
+    ::GetClientRect(m_hWnd, &clientRect);
+
+    const int inset = 1;
+    int editWidth = clientRect.right - inset * 2;
+    if (editWidth < 1) { editWidth = 1; }
+
+    // 取当前字体一行文字的高度（兜底 13，取不到字体度量时用）
+    int lineHeight = 13;
+    HDC hdc = ::GetDC(m_hWnd);
+    if (hdc != nullptr)
+    {
+        HGDIOBJ oldFont = ::SelectObject(hdc, m_hFont);
+        TEXTMETRICW metrics = {};
+        if (::GetTextMetricsW(hdc, &metrics))
+        {
+            lineHeight = metrics.tmHeight;
+        }
+        ::SelectObject(hdc, oldFont);
+        ::ReleaseDC(m_hWnd, hdc);
+    }
+
+    const int clientHeight = clientRect.bottom - inset * 2;
+    int editHeight = lineHeight + Scale(4);   // 上下各留 2px 内边距
+    if (editHeight > clientHeight) { editHeight = clientHeight; }
+    if (editHeight < 1)            { editHeight = 1; }
+
+    // 垂直居中：剩余高度平分到上下
+    const int editY = inset + (clientHeight - editHeight) / 2;
+
+    rect.left   = inset;
+    rect.top    = editY;
+    rect.right  = inset + editWidth;
+    rect.bottom = editY + editHeight;
+}
+
 void AddressBar::BeginEditingImpl()
 {
     if (m_editing)
@@ -842,18 +925,16 @@ void AddressBar::BeginEditingImpl()
                             reinterpret_cast<DWORD_PTR>(this));
     }
 
-    // 比客户区小一圈（内缩 1 像素）：
-    // 编辑框自己的边框画在窗口内侧，如果铺满客户区，右边和下边的边框
-    // 正好压在父窗口边界上会被裁掉，看着像"没有右边线、没有下边线"
-    RECT clientRect = {};
-    ::GetClientRect(m_hWnd, &clientRect);
-    int inset     = 1;
-    int editWidth  = clientRect.right  - inset * 2;
-    int editHeight = clientRect.bottom - inset * 2;
-    if (editWidth  < 1) { editWidth  = 1; }
-    if (editHeight < 1) { editHeight = 1; }
+    // 编辑框高度按一行文字算、垂直居中（见 ComputeEditGeometry 的说明），
+    // 不再铺满整个地址栏高度。
+    RECT editRect = {};
+    ComputeEditGeometry(editRect);
 
-    ::SetWindowPos(m_hEdit, HWND_TOP, inset, inset, editWidth, editHeight, SWP_SHOWWINDOW);
+    ::SetWindowPos(m_hEdit, HWND_TOP,
+                   editRect.left, editRect.top,
+                   editRect.right - editRect.left,
+                   editRect.bottom - editRect.top,
+                   SWP_SHOWWINDOW);
 
     m_editing = true;
     ::SetWindowTextW(m_hEdit, m_path.c_str());
@@ -943,15 +1024,13 @@ LRESULT AddressBar::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_SIZE:
         if (m_hEdit != nullptr && m_editing)
         {
-            RECT clientRect = {};
-            ::GetClientRect(m_hWnd, &clientRect);
-            int inset      = 1;
-            int editWidth  = clientRect.right  - inset * 2;
-            int editHeight = clientRect.bottom - inset * 2;
-            if (editWidth  < 1) { editWidth  = 1; }
-            if (editHeight < 1) { editHeight = 1; }
+            RECT editRect = {};
+            ComputeEditGeometry(editRect);
 
-            ::SetWindowPos(m_hEdit, HWND_TOP, inset, inset, editWidth, editHeight,
+            ::SetWindowPos(m_hEdit, HWND_TOP,
+                           editRect.left, editRect.top,
+                           editRect.right - editRect.left,
+                           editRect.bottom - editRect.top,
                            SWP_NOACTIVATE);
         }
         ::InvalidateRect(m_hWnd, nullptr, FALSE);
@@ -1011,6 +1090,13 @@ LRESULT AddressBar::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam)
             const RECT& rect = m_segmentRects[i];
             if (rect.right > rect.left && ::PtInRect(&rect, pt))
             {
+                // 打不开的坏路径：点它不再跳一次（跳了还是失败），直接进编辑让用户改
+                if (m_pathError)
+                {
+                    BeginEditingImpl();
+                    return 0;
+                }
+
                 if (m_navigateCallback)
                 {
                     std::wstring target = m_segments[i].fullPath;

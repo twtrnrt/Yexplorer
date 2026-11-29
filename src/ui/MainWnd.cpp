@@ -140,10 +140,10 @@ static bool CreateDirectoriesRecursive(const std::wstring& directory);
 static std::wstring DisplayNameForPath(const std::wstring& path)
 {
     // 命名空间最顶层那个容器不是真实文件夹，没有解析名，名字由我们自己定。
-    // 用户要求叫「主文件夹」（系统里它叫「桌面」，容易和物理桌面目录混起来）。
+    // 系统里它叫「桌面」，容易和物理桌面目录混起来；这里显示成 Home（小房子主页落点）。
     if (shell::IsTopDesktopPath(path))
     {
-        return L"主文件夹";
+        return L"Home";
     }
 
     const bool isShellNamespace = (path.compare(0, 2, L"::") == 0) ||
@@ -237,7 +237,7 @@ static bool IsStartPathUsable(const std::wstring& path)
         return false;
     }
 
-    // 「主文件夹」是本程序自己的伪路径，不需要问 Shell
+    // Home（顶层桌面根容器）是本程序自己的伪路径，不需要问 Shell
     if (shell::IsTopDesktopPath(path))
     {
         return true;
@@ -8396,6 +8396,29 @@ void MainWindow::OnEnumerationDone()
         elapsedMs = m_elapsedMs;
     }
 
+    // ------------------------------------------------------------
+    // 枚举失败（路径不存在 / 不是合法位置 / 无权限…）：
+    // 提前认账，不拿空结果去排序、刷列表、刷标题、刷左栏选中或起目录监视，
+    // 避免后续再对这条坏路径做 Shell 解析时空指针。界面上只把地址栏标红、
+    // 追加提示，用户点进去改路径即可。
+    // ------------------------------------------------------------
+    if (FAILED(static_cast<HRESULT>(result->hr)))
+    {
+        Logger::Error(L"枚举失败，路径=" + result->path);
+
+        // 临时解压目录被清理：沿用原有口径，退回还在的上级目录并弹窗提示
+        if (shell::IsUnderTempRoot(result->path))
+        {
+            HandleTempRootEnumerationFailure(result->path);
+            return;
+        }
+
+        m_addressBar.SetPathError(true);
+        UpdateNavigationState();
+        UpdateStatusBar();
+        return;
+    }
+
     // 记下"当前显示的是不是压缩包内部"：右键菜单、剪切、删除都按它决定能力
     // （zip 内部能剪能删，rar/7z 这类只读，菜单只给「打开 / 复制」）
     m_currentIsContainer    = result->isContainer;
@@ -8579,19 +8602,6 @@ void MainWindow::OnEnumerationDone()
                  L"（文件夹 " + std::to_wstring(result->folderCount) +
                  L"，文件 " + std::to_wstring(result->fileCount) +
                  L"），耗时 " + std::to_wstring(static_cast<int>(elapsedMs)) + L" ms");
-
-    if (FAILED(static_cast<HRESULT>(result->hr)))
-    {
-        Logger::Error(L"枚举失败，路径=" + result->path);
-
-        // 临时解压目录被清理：退回还在的上级目录，别停在一个已经没了的地方反复枚举
-        if (shell::IsUnderTempRoot(result->path))
-        {
-            HandleTempRootEnumerationFailure(result->path);
-        }
-
-        return;
-    }
 
     // 枚举成功：开始盯着这个目录，别的程序改动它时自动刷新
     // （已经在盯同一个目录的话内部会直接返回，不会反复拆建线程）

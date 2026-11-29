@@ -51,6 +51,10 @@ public:
                           const std::wstring& label,
                           bool              wholeLabel = false);
 
+    // 标记当前路径打不开（枚举失败）。置 true 后地址栏文字变红并追加
+    // 「：路径异常请检查！」；下次导航到有效目录时，SetPath* 会自动清掉。
+    void SetPathError(bool error);
+
     // 带"折叠前缀"的面包屑：path 位于 prefixPath 之内时，
     // 第一段显示 prefixLabel（点它回 prefixPath），后面再把 prefixPath
     // 之后的部分一段段切开。
@@ -107,6 +111,10 @@ private:
     void EndEditing();
     void CommitEditing();
 
+    // 按当前字体的一行行高，算出编辑框在父客户区里垂直居中后的矩形
+    // （单行 EDIT 不会自己垂直居中，铺满高度时文字会贴顶，所以这里自己定高、自己居中）
+    void ComputeEditGeometry(RECT& rect) const;
+
     static bool EnsureClassRegistered(HINSTANCE hInstance);
 
 private:
@@ -115,6 +123,7 @@ private:
     std::wstring m_path;                          // 当前路径
     std::wstring m_label;                         // 虚拟文件夹的显示名（如「此电脑」），普通路径为空
     bool         m_wholeLabel = false;            // 是否整条只显示 m_label（不切成一段段）
+    bool         m_pathError  = false;            // 当前路径打不开（枚举失败）：地址栏标红并追加提示
     std::wstring m_prefixPath;                    // 折叠前缀：那个系统文件夹的真实路径（如 ...\Downloads）
     std::wstring m_prefixLabel;                   // 折叠前缀显示的名字（如「下载」），空表示不折叠
     std::vector<Segment> m_segments;              // 切好的分段
