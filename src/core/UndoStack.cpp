@@ -44,32 +44,6 @@ void UndoStack::PushUndoOnly(const UndoRecord& record)
     PushCapped(m_undo, record);
 }
 
-UndoRecord UndoStack::TakeUndo()
-{
-    UndoRecord record;
-
-    if (!m_undo.empty())
-    {
-        record = std::move(m_undo.back());
-        m_undo.pop_back();
-    }
-
-    return record;
-}
-
-UndoRecord UndoStack::TakeRedo()
-{
-    UndoRecord record;
-
-    if (!m_redo.empty())
-    {
-        record = std::move(m_redo.back());
-        m_redo.pop_back();
-    }
-
-    return record;
-}
-
 void UndoStack::Clear()
 {
     m_undo.clear();

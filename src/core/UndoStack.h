@@ -12,8 +12,8 @@
 //
 // 【语义】（和资源管理器 / 常见编辑器一致）
 //   新操作 Push：进撤销栈，同时清空重做栈；
-//   撤销 TakeUndo：从撤销栈拿走一步，执行完由调用方 PushRedo；
-//   重做 TakeRedo：从重做栈拿走一步，执行完由调用方 PushUndoOnly（不动重做栈）。
+//   撤销：后台作业发起即占一条 pending，成功回传后从撤销栈移到重做栈；失败解除 pending 留原栈可重试；
+//   重做：对称，成功回传后从重做栈移回撤销栈。
 // ============================================================================
 
 #pragma once
@@ -78,10 +78,6 @@ public:
     // 可变版本：后台撤销 / 重做作业占位时要回写 pending 和 jobId
     UndoRecord* TopUndoMutable() { return m_undo.empty() ? nullptr : &m_undo.back(); }
     UndoRecord* TopRedoMutable() { return m_redo.empty() ? nullptr : &m_redo.back(); }
-
-    // 拿走栈顶（调用方执行完再 PushRedo / PushUndoOnly）
-    UndoRecord TakeUndo();
-    UndoRecord TakeRedo();
 
     // 按后台作业号在撤销栈里找占位记录（找不到返回 nullptr；返回的指针可改，用于回填 / 解除 pending）
     UndoRecord* FindUndoByJobId(int jobId);
