@@ -1928,6 +1928,12 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 {
                     m_fileListView.RemoveItemByPath(path);
                 }
+
+                // 源目录若在别的标签开着：文件已被搬走，那份旧缓存一并清掉。
+                // 否则切回源标签还会看到残留行、要手动刷新（跨标签移动 A→B 场景）。
+                // InvalidateOtherTabCaches 内部对虚拟目录 / 压缩包内部等无可比对路径的
+                // 情况有兜底直接返回，重复清同一目录也是幂等的。
+                InvalidateOtherTabCaches(parent);
             }
 
             UpdateTitle();
@@ -4967,34 +4973,15 @@ void MainWindow::DoDelete(bool permanent)
 // 为什么要放后台：
 //   复制 1G 文件要几秒钟，如果直接在界面线程里等，整个窗口就卡住不能点。
 //   每个作业一条后台 STA 线程去等，界面线程照常处理消息，用户能继续浏览别的目录。
-//   同时在跑的作业最多 kMaxConcurrentOperations 个；操作结束后线程往主窗口
+//   并发数量不在我方设上限，超量由系统自行调度；操作结束后线程往主窗口
 //   发一条带作业 ID 的消息，主窗口按 ID 取自己的上下文刷新列表、记撤销。
 // ============================================================================
 
 bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
                                     std::function<HRESULT()> operation)
 {
-    // 统计当前在跑的作业数；达到并发上限就拒绝本次（不排队）
-    int runningCount = 0;
-    {
-        std::lock_guard<std::mutex> lock(m_jobsMutex);
-        for (const auto& j : m_jobs)
-        {
-            if (j->running.load())
-            {
-                ++runningCount;
-            }
-        }
-    }
-
-    if (runningCount >= kMaxConcurrentOperations)
-    {
-        ::MessageBoxW(m_hWnd, L"同时进行的文件操作已达上限（5 个），请等待其中一个完成后再试。",
-                      L"文件操作", MB_OK | MB_ICONINFORMATION);
-        Logger::Warn(L"文件操作并发已达上限，本次请求忽略");
-        return false;
-    }
-
+    // 并发数量不在我方设上限：多个复制 / 移动 / 删除各自起后台线程，
+    // 超量部分由系统（IFileOperation / Shell）自行调度排队。
     job->id = ++m_nextJobId;
     const int    jobId        = job->id;
     HWND         notifyWindow = m_hWnd;

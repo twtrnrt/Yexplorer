@@ -838,8 +838,8 @@ private:
     // ---- 后台文件作业状态（复制 / 移动 / 删除可并发）----
     //
     // 每个作业一个独立上下文（FileOperationJob），不再共用全局成员，
-    // 这样多个作业并发回传时记账 / 摘行不会互相串账。
-    static constexpr int                         kMaxConcurrentOperations = 5;
+    // 这样多个作业并发回传时记账 / 摘行不会互相串账。并发数量不设我方上限，
+    // 由系统自行调度（实测超量后系统会自动排队处理）。
     std::mutex                                   m_jobsMutex;
     std::vector<std::shared_ptr<FileOperationJob>> m_jobs;
     int                                          m_nextJobId = 0;
