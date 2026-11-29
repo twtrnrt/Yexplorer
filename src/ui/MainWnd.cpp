@@ -5022,6 +5022,22 @@ void MainWindow::DoDelete(bool permanent)
     // 永久删除不进撤销栈（文件已经不在回收站里，撤销也还原不了）
     job->permanent    = permanent;
 
+    // 普通删除里，若有文件落在不支持回收站的卷（网络盘等），系统会永久删掉、
+    // 撤销也还原不回来。这里视同永久删除记账：不压撤销栈，避免菜单出现一条点了
+    // 也撤不回来的假撤销。删除调用仍走 DeleteItems（它内部会对这类卷放开确认框）。
+    if (!permanent)
+    {
+        for (const std::wstring& path : selected)
+        {
+            if (!shellops::SupportsRecycleBin(path))
+            {
+                job->permanent = true;
+                Logger::Info(L"删除：目标卷不提供回收站，按不可撤销处理（不记撤销）");
+                break;
+            }
+        }
+    }
+
     Logger::Info(std::wstring(permanent ? L"开始永久删除 " : L"开始删除 ") +
                  std::to_wstring(selected.size()) + L" 项");
 

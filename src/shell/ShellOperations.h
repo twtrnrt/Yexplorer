@@ -45,6 +45,10 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
 // 删除若干项（进回收站，可撤销）
 HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner);
 
+// 判断路径所在卷是否提供回收站（本地盘/可移动盘有；网络共享等不提供）。
+// 不支持回收站的卷上删除是永久删除、不可撤销，调用方据此决定要不要记撤销。
+bool SupportsRecycleBin(const std::wstring& path);
+
 // 永久删除若干项（不进回收站，没法撤销）。
 //
 // 和 DeleteItems 只差标志位：不带 FOF_ALLOWUNDO（不进回收站），

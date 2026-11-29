@@ -377,7 +377,7 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
 // 判断路径所在卷是否提供回收站。
 // 本地 NTFS / 可移动盘有回收站；网络共享（SMB/NAS 映射盘等）不提供，
 // 删了无法从回收站捡回。SHQueryRecycleBinW 对不支持回收站的卷返回失败，据此判定。
-bool VolumeSupportsRecycleBin(const std::wstring& path)
+bool SupportsRecycleBin(const std::wstring& path)
 {
     SHQUERYRBINFO info{};
     info.cbSize = sizeof(info);
@@ -395,7 +395,7 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
     bool needConfirm = false;
     for (const std::wstring& path : paths)
     {
-        if (!VolumeSupportsRecycleBin(path))
+        if (!SupportsRecycleBin(path))
         {
             needConfirm = true;
             break;
