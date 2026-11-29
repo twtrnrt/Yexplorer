@@ -924,7 +924,14 @@ void AddressBar::BeginEditingImpl()
 
     m_editing = true;
     ::SetWindowTextW(m_hEdit, m_path.c_str());
+
+    // 复用上次隐藏过的编辑框时，先把焦点让到父窗口、再切回编辑框：强制它走一遍
+    // WM_SETFOCUS 重建插入符。隐藏时插入符已随窗口销毁，要是焦点没真正离开过，
+    // 再次显示不会重发 WM_SETFOCUS，就会出现"框在、字在、竖线不显示"。
+    ::SetFocus(m_hWnd);
     ::SetFocus(m_hEdit);
+    ::ShowCaret(m_hEdit);
+
     ::SendMessageW(m_hEdit, EM_SETSEL, 0, -1);
 }
 
