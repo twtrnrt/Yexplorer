@@ -304,7 +304,10 @@ ui::MenuSpec MakeSubmenu(const wchar_t* id, const wchar_t* text,
 }
 
 // 「撤销 / 恢复」的文案和可用状态收在一处，和改造前 FillUndoItem 完全一致。
-ui::MenuSpec MakeUndoRedoSpec(bool redo, const core::UndoRecord* top, UINT command)
+// operationRunning：有任意后台文件操作在跑时，撤销、恢复两个入口一起置灰，
+// 避免半变更状态下反向穿插；文案保持不变。
+ui::MenuSpec MakeUndoRedoSpec(bool redo, const core::UndoRecord* top, UINT command,
+                              bool operationRunning)
 {
     ui::MenuSpec spec;
     spec.id      = redo ? L"redo" : L"undo";
@@ -318,7 +321,7 @@ ui::MenuSpec MakeUndoRedoSpec(bool redo, const core::UndoRecord* top, UINT comma
         pending = top->pending;
     }
 
-    // 栈空：整条不出现。栈顶那步还在后台跑：条目保留显示但置灰，文案标注「进行中」。
+    // 栈空：整条不出现。栈顶那步还在后台跑、或有别的作业在跑：条目保留显示但置灰。
     spec.available = (verb != nullptr);
     if (verb != nullptr)
     {
@@ -326,6 +329,9 @@ ui::MenuSpec MakeUndoRedoSpec(bool redo, const core::UndoRecord* top, UINT comma
         if (pending)
         {
             spec.text += L"（进行中）";
+        }
+        if (pending || operationRunning)
+        {
             spec.flags |= MF_GRAYED;
         }
         spec.text += redo ? L"(&E)" : L"(&U)";
@@ -720,8 +726,8 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
     specs.push_back(MakeItem(L"paste", L"粘贴(&P)", kCommandPaste, MF_STRING,
                              pasteAllowed && shellclip::HasFiles()));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo));
+    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, AnyOperationRunning()));
+    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, AnyOperationRunning()));
 
     // 虚拟文件夹（此电脑、控制面板这类）里不能建文件，置灰（和资源管理器一致）
     const bool canCreate = !currentPath.empty() &&
@@ -771,8 +777,8 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
                              MF_STRING | (CanCopyPath(filePath) ? 0u : MF_GRAYED)));
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo));
+    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, AnyOperationRunning()));
+    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, AnyOperationRunning()));
 
     // 按住 Shift 弹的菜单：「删除」改为永久删除（文字不变，行为变，和资源管理器一致）
     specs.push_back(MakeItem(L"delete", L"删除(&D)",
@@ -805,8 +811,8 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
                              MF_STRING | (CanCopyPath(folderPath) ? 0u : MF_GRAYED)));
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo));
+    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, AnyOperationRunning()));
+    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, AnyOperationRunning()));
 
     specs.push_back(MakeItem(L"delete", L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete,
@@ -850,8 +856,8 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
                              MF_STRING | (canCopy ? 0u : MF_GRAYED)));
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo));
+    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, AnyOperationRunning()));
+    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, AnyOperationRunning()));
 
     specs.push_back(MakeItem(L"delete", L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete));
