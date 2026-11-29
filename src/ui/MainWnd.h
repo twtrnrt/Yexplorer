@@ -403,6 +403,11 @@ private:
     void PerformRedo(bool fromKeyboard);             // fromKeyboard=true 是 Ctrl+Y，false 是右键「恢复」
     void ClearUndoHistory();                         // 清空两栈
 
+    // 后台线程里执行一条撤销 / 重做记录（不碰界面控件，只调 Shell / 文件 API）。
+    // 返回 S_OK 表示整批成功；失败码表示整批失败 / 取消，调用方据此决定压不压回栈。
+    HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner);
+    HRESULT ExecuteRedoRecord(const UndoRecord& record, HWND owner);
+
     // 批量改名记录的撤销/恢复：两段式把一批文件改成另一批名字，返回失败项数
     int RenameManyTwoStage(const std::vector<std::wstring>& fromPaths,
                            const std::vector<std::wstring>& toNames);
@@ -909,8 +914,13 @@ private:
     // 现在每个作业自带一份，回传时按作业 ID 取自己的上下文。
     struct FileOperationJob
     {
+        // 作业方向：正向复制/移动/删除；撤销（Ctrl+Z）；重做（Ctrl+Y）。
+        // 撤销 / 重做也走同一条后台 STA 线程，避免在主线程同步堵死界面。
+        enum class JobDirection { Forward, Undo, Redo };
+
         int                                          id = 0;
         FileOperationKind                           kind = FileOperationKind::None;
+        JobDirection                                 direction = JobDirection::Forward;
         bool                                         permanent = false;            // 删除是否永久删除（不进回收站）
         bool                                         clearClipboardWhenDone = false; // 剪切成功后清空剪贴板
         bool                                         virtualPaste = false;          // 远程桌面那类虚拟文件粘贴
@@ -919,6 +929,9 @@ private:
         std::shared_ptr<std::vector<std::wstring>>   copyResults;      // 同目录副本的真实路径（带「 - 副本」后缀）
         std::shared_ptr<std::vector<std::wstring>>   virtualResults;   // 虚拟粘贴写出的目标路径
         std::shared_ptr<std::wstring>                virtualMessage;   // 虚拟粘贴失败 / 取消提示
+
+        // 撤销 / 重做作业带回栈用的整条记录（正向作业留空）
+        UndoRecord                                   record;
 
         std::thread                                  thread;
         std::atomic<bool>                            running{ true };

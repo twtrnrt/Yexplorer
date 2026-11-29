@@ -75,6 +75,10 @@ public:
     const UndoRecord* TopUndo() const { return m_undo.empty() ? nullptr : &m_undo.back(); }
     const UndoRecord* TopRedo() const { return m_redo.empty() ? nullptr : &m_redo.back(); }
 
+    // 可变版本：后台撤销 / 重做作业占位时要回写 pending 和 jobId
+    UndoRecord* TopUndoMutable() { return m_undo.empty() ? nullptr : &m_undo.back(); }
+    UndoRecord* TopRedoMutable() { return m_redo.empty() ? nullptr : &m_redo.back(); }
+
     // 拿走栈顶（调用方执行完再 PushRedo / PushUndoOnly）
     UndoRecord TakeUndo();
     UndoRecord TakeRedo();
@@ -84,6 +88,10 @@ public:
 
     // 作业失败 / 取消：按作业号把占位记录从撤销栈摘掉，不留一条永远灰着的死条目
     void RemoveUndoByJobId(int jobId);
+
+    // 重做栈侧对称：按作业号查找 / 摘除（重做动作在后台跑期间占位用）
+    UndoRecord* FindRedoByJobId(int jobId);
+    void RemoveRedoByJobId(int jobId);
 
     void ClearRedo() { m_redo.clear(); }
     void Clear();

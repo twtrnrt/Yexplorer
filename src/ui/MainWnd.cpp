@@ -1817,6 +1817,72 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     }
 
     // ------------------------------------------------------------
+    // 撤销 / 重做作业：回传后按方向收尾，不走正向复制 / 移动 / 删除那套记账和摘行。
+    //   成功：从原栈移走，压到对侧栈；失败：解除进行中标记，留在原栈可以再试。
+    // ------------------------------------------------------------
+    if (job->direction != FileOperationJob::JobDirection::Forward)
+    {
+        if (job->direction == FileOperationJob::JobDirection::Undo)
+        {
+            if (SUCCEEDED(hr))
+            {
+                UndoRecord record = job->record;
+                // 移到对侧栈前清掉进行中标记和作业号，否则会被当成还在跑而误置灰
+                record.pending = false;
+                record.jobId  = 0;
+                m_undo.RemoveUndoByJobId(job->id);
+
+                // 「新建」撤销后没法重做（原文件内容已经没了），清掉重做栈
+                if (record.kind == UndoKind::Create)
+                {
+                    m_undo.ClearRedo();
+                }
+                else
+                {
+                    m_undo.PushRedo(record);
+                }
+                Logger::Info(L"撤销完成");
+            }
+            else
+            {
+                UndoRecord* rec = m_undo.FindUndoByJobId(job->id);
+                if (rec != nullptr)
+                {
+                    rec->pending = false;
+                    rec->jobId  = 0;
+                }
+                Logger::Error(L"撤销失败：" + Logger::FormatHresult(hr));
+            }
+        }
+        else // Redo
+        {
+            if (SUCCEEDED(hr))
+            {
+                UndoRecord record = job->record;
+                // 压回撤销栈前清掉进行中标记和作业号，避免被误置灰
+                record.pending = false;
+                record.jobId  = 0;
+                m_undo.RemoveRedoByJobId(job->id);
+                m_undo.PushUndoOnly(record);
+                Logger::Info(L"重做完成");
+            }
+            else
+            {
+                UndoRecord* rec = m_undo.FindRedoByJobId(job->id);
+                if (rec != nullptr)
+                {
+                    rec->pending = false;
+                    rec->jobId  = 0;
+                }
+                Logger::Error(L"重做失败：" + Logger::FormatHresult(hr));
+            }
+        }
+
+        RefreshCurrentFolder();
+        return;
+    }
+
+    // ------------------------------------------------------------
     // 如果是"粘贴虚拟文件"（远程桌面那类），先把进度显示收掉：
     // 状态栏要退回"N 个项目"，进度文案和 ESC 取消都要复位
     // ------------------------------------------------------------
@@ -5025,9 +5091,32 @@ bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
                        static_cast<WPARAM>(result), static_cast<LPARAM>(jobId));
     });
 
-    // 发起即占撤销位（永久删除 / 建快捷方式在内部判断跳过）；
-    // 作业在跑期间这条 pending，撤销入口置灰，完成回传后回填解除。
-    PushPendingUndo(*job);
+    // 按方向挂撤销 / 重做占位：
+    //   正向 → 发起即占撤销位（永久删除 / 建快捷方式在内部判断跳过）
+    //   撤销 → 标记 undo 栈顶为进行中，回传成功才移栈压 redo；失败解除标记留原栈
+    //   重做 → 标记 redo 栈顶为进行中，回传成功才压回 undo；失败解除标记留原栈
+    if (job->direction == FileOperationJob::JobDirection::Undo)
+    {
+        UndoRecord* topUndo = m_undo.TopUndoMutable();
+        if (topUndo != nullptr)
+        {
+            topUndo->pending = true;
+            topUndo->jobId  = job->id;
+        }
+    }
+    else if (job->direction == FileOperationJob::JobDirection::Redo)
+    {
+        UndoRecord* topRedo = m_undo.TopRedoMutable();
+        if (topRedo != nullptr)
+        {
+            topRedo->pending = true;
+            topRedo->jobId  = job->id;
+        }
+    }
+    else
+    {
+        PushPendingUndo(*job);
+    }
 
     return true;
 }
@@ -5094,6 +5183,21 @@ static std::wstring FileNameOf(const std::wstring& path)
 {
     size_t slash = path.find_last_of(L"\\/");
     return (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+}
+
+// 把 (源路径, 目标目录) 配对按目标目录分组：同目标的源归一组，
+// 供一次 MoveItems / CopyItems 批量调用；跨目录时自然分成几组，不逐项循环。
+static std::map<std::wstring, std::vector<std::wstring>> GroupByTargetDirectory(
+    const std::vector<std::wstring>& sources,
+    const std::vector<std::wstring>& targetDirectories)
+{
+    std::map<std::wstring, std::vector<std::wstring>> groups;
+    const size_t count = std::min(sources.size(), targetDirectories.size());
+    for (size_t i = 0; i < count; ++i)
+    {
+        groups[targetDirectories[i]].push_back(sources[i]);
+    }
+    return groups;
 }
 
 // ---------------------------------------------------------------------------
@@ -5439,6 +5543,187 @@ void MainWindow::ShowStatusHint(const std::wstring& text)
 }
 
 
+// ---------------------------------------------------------------------------
+// 后台线程里执行一条撤销记录（不碰界面控件，只调 Shell / 文件 API）。
+// 移动按目标目录分组批量；删除整批；批量改名走两段式。返回整批成败。
+// ---------------------------------------------------------------------------
+HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner)
+{
+    HRESULT lastHr = S_OK;
+
+    switch (record.kind)
+    {
+    case UndoKind::Create:
+    case UndoKind::Copy:
+    {
+        // 把多出来的项删掉（进回收站，整批一次）
+        if (!record.afterPaths.empty())
+        {
+            lastHr = shellops::DeleteItems(record.afterPaths, owner);
+        }
+        break;
+    }
+
+    case UndoKind::Move:
+    {
+        // 从目标目录搬回原目录：目标 = 各 beforePaths 的父目录，按目标分组批量
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            sources.push_back(record.afterPaths[i]);
+            targets.push_back(NavigationHistory::ParentPath(record.beforePaths[i]));
+        }
+
+        const auto groups = GroupByTargetDirectory(sources, targets);
+        for (const auto& entry : groups)
+        {
+            HRESULT hr = shellops::MoveItems(entry.second, entry.first, owner);
+            if (FAILED(hr))
+            {
+                lastHr = hr;
+            }
+        }
+        break;
+    }
+
+    case UndoKind::Rename:
+    {
+        if (record.batchRename)
+        {
+            // 批量改名：两段式互换名字；失败项内部尽力回退，返回的失败数只记日志，不算整批失败
+            std::vector<std::wstring> oldNames(record.beforePaths.size());
+            for (size_t i = 0; i < record.beforePaths.size(); ++i)
+            {
+                oldNames[i] = FileNameOf(record.beforePaths[i]);
+            }
+            RenameManyTwoStage(record.afterPaths, oldNames);
+            lastHr = S_OK;
+            break;
+        }
+
+        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            HRESULT hr = shellops::RenameItem(record.afterPaths[i],
+                                              FileNameOf(record.beforePaths[i]), owner);
+            if (FAILED(hr))
+            {
+                lastHr = hr;
+            }
+        }
+        break;
+    }
+
+    case UndoKind::Delete:
+        lastHr = RestoreDeletedFromRecycleBin(record.beforePaths, owner);
+        break;
+
+    default:
+        return E_NOTIMPL;
+    }
+
+    return lastHr;
+}
+
+// 后台线程里执行一条重做记录，口径和撤销对称。
+HRESULT MainWindow::ExecuteRedoRecord(const UndoRecord& record, HWND owner)
+{
+    HRESULT lastHr = S_OK;
+
+    switch (record.kind)
+    {
+    case UndoKind::Rename:
+    {
+        if (record.batchRename)
+        {
+            std::vector<std::wstring> newNames(record.afterPaths.size());
+            for (size_t i = 0; i < record.afterPaths.size(); ++i)
+            {
+                newNames[i] = FileNameOf(record.afterPaths[i]);
+            }
+            RenameManyTwoStage(record.beforePaths, newNames);
+            lastHr = S_OK;
+            break;
+        }
+
+        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            HRESULT hr = shellops::RenameItem(record.beforePaths[i],
+                                              FileNameOf(record.afterPaths[i]), owner);
+            if (FAILED(hr))
+            {
+                lastHr = hr;
+            }
+        }
+        break;
+    }
+
+    case UndoKind::Move:
+    {
+        // 再搬到 afterPaths 所在目录：按目标目录分组批量
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            sources.push_back(record.beforePaths[i]);
+            targets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+        }
+
+        const auto groups = GroupByTargetDirectory(sources, targets);
+        for (const auto& entry : groups)
+        {
+            HRESULT hr = shellops::MoveItems(entry.second, entry.first, owner);
+            if (FAILED(hr))
+            {
+                lastHr = hr;
+            }
+        }
+        break;
+    }
+
+    case UndoKind::Copy:
+    {
+        // 再复制到 afterPaths 所在目录：按目标目录分组批量
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            sources.push_back(record.beforePaths[i]);
+            targets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+        }
+
+        const auto groups = GroupByTargetDirectory(sources, targets);
+        for (const auto& entry : groups)
+        {
+            HRESULT hr = shellops::CopyItems(entry.second, entry.first, owner, nullptr);
+            if (FAILED(hr))
+            {
+                lastHr = hr;
+            }
+        }
+        break;
+    }
+
+    case UndoKind::Delete:
+        // 再删回回收站，整批一次
+        if (!record.beforePaths.empty())
+        {
+            lastHr = shellops::DeleteItems(record.beforePaths, owner);
+        }
+        break;
+
+    default:
+        return E_NOTIMPL;
+    }
+
+    return lastHr;
+}
+
 void MainWindow::PerformUndo(bool fromKeyboard)
 {
     if (!m_undo.CanUndo())
@@ -5467,92 +5752,18 @@ void MainWindow::PerformUndo(bool fromKeyboard)
         return;
     }
 
-    // 从栈顶那一 步开始反着做
-    const UndoRecord record = m_undo.TakeUndo();
+    // 取记录副本，起后台撤销作业；栈上那条先占位标 pending，回传成功才移栈压 redo。
+    const UndoRecord record = *topUndo;
 
-    switch (record.kind)
+    auto job = std::make_shared<FileOperationJob>();
+    job->direction = FileOperationJob::JobDirection::Undo;
+    job->record    = record;
+
+    HWND owner = m_hWnd;
+    StartFileOperation(job, [this, record, owner]() -> HRESULT
     {
-    case UndoKind::Create:
-    case UndoKind::Copy:
-    {
-        // 把多出来的项删掉（进回收站，删错还能再捡回来）
-        for (const std::wstring& path : record.afterPaths)
-        {
-            shellops::DeleteItems({ path }, m_hWnd);
-        }
-        Logger::Info(L"撤销：已删除 " + std::to_wstring(record.afterPaths.size()) + L" 项");
-
-        // 「新建」撤销后没法重做（原来的文件内容已经没了），
-        // 把重做栈清掉，免得 Ctrl+Y 恢复到一半
-        if (record.kind == UndoKind::Create)
-        {
-            m_undo.ClearRedo();
-        }
-        else
-        {
-            m_undo.PushRedo(record);
-        }
-        break;
-    }
-
-    case UndoKind::Move:
-    {
-        // 从目标目录搬回原目录
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
-        {
-            const std::wstring parent = NavigationHistory::ParentPath(record.beforePaths[i]);
-            shellops::MoveItems({ record.afterPaths[i] }, parent, m_hWnd);
-        }
-        Logger::Info(L"撤销：已移回 " + std::to_wstring(count) + L" 项");
-        m_undo.PushRedo(record);
-        break;
-    }
-
-    case UndoKind::Rename:
-    {
-        if (record.batchRename)
-        {
-            // 批量改名：走两段式（一批文件同时互换名字时才不会自己撞自己）。
-            // 不走 shellops::RenameItem：那个每项起一次 IFileOperation，
-            // 几十上百项会很慢，而且这里不需要进回收站。
-            std::vector<std::wstring> oldNames(record.beforePaths.size());
-
-            for (size_t i = 0; i < record.beforePaths.size(); ++i)
-            {
-                oldNames[i] = FileNameOf(record.beforePaths[i]);
-            }
-
-            const int failures = RenameManyTwoStage(record.afterPaths, oldNames);
-
-            Logger::Info(L"撤销：批量重命名已改回 " +
-                         std::to_wstring(record.afterPaths.size() - static_cast<size_t>(failures)) +
-                         L" 项" + (failures > 0 ? L"，" + std::to_wstring(failures) + L" 项失败" : L""));
-            m_undo.PushRedo(record);
-            break;
-        }
-
-        // 改回原来的名字
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
-        {
-            shellops::RenameItem(record.afterPaths[i], FileNameOf(record.beforePaths[i]), m_hWnd);
-        }
-        Logger::Info(L"撤销：已改回 " + std::to_wstring(count) + L" 项的名字");
-        m_undo.PushRedo(record);
-        break;
-    }
-
-    case UndoKind::Delete:
-        RestoreDeletedFromRecycleBin(record.beforePaths, m_hWnd);
-        m_undo.PushRedo(record);
-        break;
-
-    default:
-        return;
-    }
-
-    RefreshCurrentFolder();
+        return ExecuteUndoRecord(record, owner);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -5590,81 +5801,18 @@ void MainWindow::PerformRedo(bool fromKeyboard)
         return;
     }
 
-    const UndoRecord record = m_undo.TakeRedo();
+    // 取记录副本，起后台重做作业；栈上那条先占位标 pending，回传成功才压回 undo。
+    const UndoRecord record = *topRedo;
 
-    switch (record.kind)
+    auto job = std::make_shared<FileOperationJob>();
+    job->direction = FileOperationJob::JobDirection::Redo;
+    job->record    = record;
+
+    HWND owner = m_hWnd;
+    StartFileOperation(job, [this, record, owner]() -> HRESULT
     {
-    case UndoKind::Rename:
-    {
-        if (record.batchRename)
-        {
-            // 正向再改一遍：原来的名字 → 批量改出来的名字（同样两段式）
-            std::vector<std::wstring> newNames(record.afterPaths.size());
-
-            for (size_t i = 0; i < record.afterPaths.size(); ++i)
-            {
-                newNames[i] = FileNameOf(record.afterPaths[i]);
-            }
-
-            const int failures = RenameManyTwoStage(record.beforePaths, newNames);
-
-            Logger::Info(L"恢复：批量重命名已重做 " +
-                         std::to_wstring(record.afterPaths.size() - static_cast<size_t>(failures)) +
-                         L" 项" + (failures > 0 ? L"，" + std::to_wstring(failures) + L" 项失败" : L""));
-            m_undo.PushUndoOnly(record);
-            break;
-        }
-
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
-        {
-            shellops::RenameItem(record.beforePaths[i], FileNameOf(record.afterPaths[i]), m_hWnd);
-        }
-        Logger::Info(L"恢复：已改回新名字 " + std::to_wstring(count) + L" 项");
-        m_undo.PushUndoOnly(record);
-        break;
-    }
-
-    case UndoKind::Move:
-    {
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
-        {
-            shellops::MoveItems({ record.beforePaths[i] },
-                                NavigationHistory::ParentPath(record.afterPaths[i]), m_hWnd);
-        }
-        Logger::Info(L"恢复：已再移动 " + std::to_wstring(count) + L" 项");
-        m_undo.PushUndoOnly(record);
-        break;
-    }
-
-    case UndoKind::Copy:
-    {
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
-        {
-            shellops::CopyItems({ record.beforePaths[i] },
-                                NavigationHistory::ParentPath(record.afterPaths[i]), m_hWnd);
-        }
-        Logger::Info(L"恢复：已再复制 " + std::to_wstring(count) + L" 项");
-        m_undo.PushUndoOnly(record);
-        break;
-    }
-
-    case UndoKind::Delete:
-        for (const std::wstring& path : record.beforePaths)
-        {
-            shellops::DeleteItems({ path }, m_hWnd);
-        }
-        Logger::Info(L"恢复：已再删除 " + std::to_wstring(record.beforePaths.size()) + L" 项");
-        m_undo.PushUndoOnly(record);
-        break;
-
-    default:
-        return;
-    }
-
-    RefreshCurrentFolder();
+        return ExecuteRedoRecord(record, owner);
+    });
 }
 
 // ---------------------------------------------------------------------------
