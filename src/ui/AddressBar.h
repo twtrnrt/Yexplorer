@@ -51,9 +51,12 @@ public:
                           const std::wstring& label,
                           bool              wholeLabel = false);
 
-    // 标记当前路径打不开（枚举失败）。置 true 后地址栏文字变红并追加
-    // 「：路径异常请检查！」；下次导航到有效目录时，SetPath* 会自动清掉。
-    void SetPathError(bool error);
+    // 标记当前提交的路径打不开（枚举失败）。置 true 后保持编辑框不收起、
+    // 输入框文字变红；用户一旦改动文字就恢复黑色。下次导航成功后由 SetPath* 清掉。
+    void SetEditError(bool error);
+
+    // 当前是否处于手动输入模式（主窗口据此判断失败要不要保留并染红编辑框）
+    bool IsEditing() const { return m_editing; }
 
     // 带"折叠前缀"的面包屑：path 位于 prefixPath 之内时，
     // 第一段显示 prefixLabel（点它回 prefixPath），后面再把 prefixPath
@@ -78,6 +81,9 @@ public:
 
     // 进入手动输入模式（供快捷键调用）
     void BeginEditing();
+
+    // 落地成功后收起编辑框，退回分段显示
+    void EndEditing();
 
     // 拖放用：这个点落在哪一段上 → 返回该段的完整路径（落在段与段的空白返回空串）
     std::wstring HitTestPath(POINT ptClient) const;
@@ -108,7 +114,6 @@ private:
     void Draw(HDC hdc);
 
     void BeginEditingImpl();
-    void EndEditing();
     void CommitEditing();
 
     // 按当前字体的一行行高，算出编辑框在父客户区里垂直居中后的矩形
@@ -123,7 +128,7 @@ private:
     std::wstring m_path;                          // 当前路径
     std::wstring m_label;                         // 虚拟文件夹的显示名（如「此电脑」），普通路径为空
     bool         m_wholeLabel = false;            // 是否整条只显示 m_label（不切成一段段）
-    bool         m_pathError  = false;            // 当前路径打不开（枚举失败）：地址栏标红并追加提示
+    bool         m_editError  = false;            // 编辑框内容打不开（枚举失败）：输入框文字标红
     std::wstring m_prefixPath;                    // 折叠前缀：那个系统文件夹的真实路径（如 ...\Downloads）
     std::wstring m_prefixLabel;                   // 折叠前缀显示的名字（如「下载」），空表示不折叠
     std::vector<Segment> m_segments;              // 切好的分段

@@ -257,8 +257,13 @@ private:
     void ShowTabContextMenu(POINT clientPoint, size_t tabIndex);
     void ActivateTab(size_t index);
 
-    // 启动后台枚举（只负责枚举与界面刷新，不改历史）
-    void StartEnumeration(const std::wstring& path);
+    // 启动后台枚举。
+    // pushHistory=true 表示这是用户主动跳转：枚举成功后才把路径记入历史栈，
+    // 失败则不入栈、保留旧窗口；false 用于刷新 / 切标签 / 后退前进，不动历史。
+    void StartEnumeration(const std::wstring& path, bool pushHistory = false);
+
+    // 按路径类型把地址栏切成对应写法（命名空间整条名字 / 系统文件夹折叠前缀 / 普通目录分段）
+    void ApplyAddressBar(const std::wstring& path);
 
     // 窗口尺寸 / 视图变化后，按控件真实列数重排「此电脑」的分组标题行
     // （只在列数变化时才重排，平时什么都不做）
@@ -847,6 +852,11 @@ private:
     std::mutex                                   m_resultMutex;
     std::shared_ptr<shell::EnumerateResult>      m_result;
 
+    // 主动跳转枚举前备份的上一次成功结果：枚举失败时回填，状态栏 / 导航状态
+    // 跟着保留的旧窗口一起退回旧目录，不出现"正在读取…"空挂。
+    std::shared_ptr<shell::EnumerateResult>      m_pendingOldResult;
+    bool                                         m_pendingOldReady = false;
+
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;
 
@@ -963,6 +973,11 @@ private:
     bool                                         m_resultReady = false;
     double                                       m_elapsedMs   = 0.0;
     std::wstring                                 m_enumPath;
+
+    // 本次枚举是不是用户主动跳转（成功后才入历史栈）；以及是不是从地址栏
+    // 编辑框回车进来的（失败时保留编辑框并把字标红）。
+    bool                                         m_pendingPushHistory = false;
+    bool                                         m_navFromEdit        = false;
 
     // 后台角标判定结果（枚举线程打包、UI 线程取走）：路径 → overlayIndex
     // 和 m_result 一样由 m_resultMutex 保护

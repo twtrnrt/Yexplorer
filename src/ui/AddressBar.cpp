@@ -31,10 +31,8 @@ const int kCornerRadius   = 6;
 const COLORREF kHotColor      = RGB(240, 240, 240);
 // 拖动落点的高亮：用浅蓝，跟悬停的浅灰区分开，一眼能看出"松手会落到这一段"
 const COLORREF kDropHighlightColor = RGB(204, 232, 255);const COLORREF kSeparatorColor = RGB(120, 120, 120);
-// 路径打不开（枚举失败）时地址栏文字用的红色
+// 路径打不开（枚举失败）时编辑框文字用的红色
 const COLORREF kErrorColor    = RGB(196, 30, 30);
-// 失败时追加在路径后面的提示语
-const wchar_t* kErrorSuffix   = L"：路径异常请检查！";
 
 // 点到线段的距离（画抗锯齿箭头时，用它算出每个像素被线覆盖了多少）
 double DistanceToSegment(double px, double py,
@@ -346,8 +344,8 @@ void AddressBar::SetPath(const std::wstring& path)
 {
     m_path = path;
 
-    // 新导航到一个路径：先清掉上一次可能留下的"打不开"红字状态
-    m_pathError = false;
+    // 新导航到一个有效路径：先清掉上一次可能留下的"打不开"红字状态
+    m_editError = false;
 
     // 普通磁盘路径：清掉虚拟文件夹的显示名，避免串味。
     // 例外是"整条显示 label"模式（从主文件夹点进文档这种）：
@@ -399,20 +397,18 @@ void AddressBar::SetPathWithPrefix(const std::wstring& path,
 }
 
 // ----------------------------------------------------------------------------
-// 标记当前路径打不开（枚举失败）。
-// 只改显示状态：m_path 仍是用户输入的原始路径，所以点进编辑框时填进去的
-// 还是纯路径，不会带上后面那段红字提示。
+// 标记当前提交的路径打不开（枚举失败）。
+// 只作用于编辑框：保持编辑框不收起，把输入框文字标红。m_path 仍是用户输入的
+// 原始路径，用户改动文字（可打印字符）时在子类过程里清掉错误态、恢复黑色。
 // ----------------------------------------------------------------------------
-void AddressBar::SetPathError(bool error)
+void AddressBar::SetEditError(bool error)
 {
-    m_pathError = error;
+    m_editError = error;
 
-    // 错误态要把后缀拼到段文字后面、整条染红，需要重新切一遍段
-    RebuildSegments();
-
-    if (m_hWnd != nullptr)
+    // 编辑框在下一次重绘时按新颜色画；这里强制刷新一遍，红字立刻出来
+    if (m_hEdit != nullptr)
     {
-        ::InvalidateRect(m_hWnd, nullptr, FALSE);
+        ::InvalidateRect(m_hEdit, nullptr, TRUE);
     }
 }
 
@@ -424,17 +420,6 @@ void AddressBar::RebuildSegments()
     std::wstring p = m_path;
     if (p.empty())
     {
-        return;
-    }
-
-    // 路径打不开（枚举失败）：不切面包屑，整条一段，文字后面追加红字提示。
-    // 点这段不会再跳这个坏路径（在 WM_LBUTTONUP 里拦成进入编辑）。
-    if (m_pathError)
-    {
-        Segment segment;
-        segment.text     = (m_label.empty() ? p : m_label) + kErrorSuffix;
-        segment.fullPath = p;
-        m_segments.push_back(segment);
         return;
     }
 
@@ -745,9 +730,7 @@ void AddressBar::Draw(HDC hdc)
 
     HGDIOBJ oldFont = ::SelectObject(hdc, m_hFont);
     ::SetBkMode(hdc, TRANSPARENT);
-    // 枚举失败的路径整条标红；省略号仍用灰色
-    const COLORREF textColor = m_pathError ? kErrorColor : ::GetSysColor(COLOR_WINDOWTEXT);
-    ::SetTextColor(hdc, textColor);
+    ::SetTextColor(hdc, ::GetSysColor(COLOR_WINDOWTEXT));
 
     int count = static_cast<int>(m_segments.size());
     int sepWidth = Scale(kSeparatorWidth);
@@ -758,7 +741,7 @@ void AddressBar::Draw(HDC hdc)
         ::SetTextColor(hdc, kSeparatorColor);
         ::DrawTextW(hdc, L"\x2026", -1, &m_ellipsisRect,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        ::SetTextColor(hdc, textColor);
+        ::SetTextColor(hdc, ::GetSysColor(COLOR_WINDOWTEXT));
     }
 
     for (int i = 0; i < count; ++i)
@@ -899,6 +882,9 @@ void AddressBar::BeginEditingImpl()
         return;
     }
 
+    // 重新进编辑框时清掉上一次的失败红字：现在看的是待编辑内容，不该继承旧错误态
+    m_editError = false;
+
     if (m_hEdit == nullptr)
     {
         m_hEdit = ::CreateWindowExW(
@@ -983,6 +969,7 @@ void AddressBar::CommitEditing()
 
     if (path.empty())
     {
+        // 空输入等于放弃编辑，退回分段显示
         EndEditing();
         return;
     }
@@ -993,8 +980,8 @@ void AddressBar::CommitEditing()
         path += L'\\';
     }
 
-    EndEditing();
-
+    // 注意：这里不先收起编辑框。提交给主窗口后，枚举成功由主窗口落地时收起；
+    // 枚举失败则保留编辑框、把字染红，让用户直接改。
     if (m_navigateCallback)
     {
         m_navigateCallback(path);
@@ -1020,6 +1007,16 @@ LRESULT AddressBar::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_ERASEBKGND:
         return 1;
+
+    // 编辑框绘制前父窗口先设文字颜色：失败态染红，正常黑色。
+    // EDIT 自己 SetTextColor 不生效，必须由父窗口在这条消息里设。
+    case WM_CTLCOLOREDIT:
+    {
+        HDC hdcEdit = reinterpret_cast<HDC>(wParam);
+        ::SetBkMode(hdcEdit, TRANSPARENT);
+        ::SetTextColor(hdcEdit, m_editError ? kErrorColor : ::GetSysColor(COLOR_WINDOWTEXT));
+        return reinterpret_cast<LRESULT>(::GetSysColorBrush(COLOR_WINDOW));
+    }
 
     case WM_SIZE:
         if (m_hEdit != nullptr && m_editing)
@@ -1090,13 +1087,6 @@ LRESULT AddressBar::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam)
             const RECT& rect = m_segmentRects[i];
             if (rect.right > rect.left && ::PtInRect(&rect, pt))
             {
-                // 打不开的坏路径：点它不再跳一次（跳了还是失败），直接进编辑让用户改
-                if (m_pathError)
-                {
-                    BeginEditingImpl();
-                    return 0;
-                }
-
                 if (m_navigateCallback)
                 {
                     std::wstring target = m_segments[i].fullPath;
@@ -1150,10 +1140,23 @@ LRESULT CALLBACK AddressBar::EditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam
         }
     }
 
-    // 屏蔽回车字符，避免系统"叮"一声
-    if (msg == WM_CHAR && wParam == L'\r')
+    // 屏蔽回车字符，避免系统"叮"一声；其余字符（含退格、删除、普通打字）
+    // 只要改了文字就清掉失败红字，恢复黑色——用户已经在改路径了。
+    if (msg == WM_CHAR)
     {
-        return 0;
+        if (wParam == L'\r')
+        {
+            return 0;
+        }
+
+        if (self != nullptr && self->m_editError)
+        {
+            self->m_editError = false;
+            if (self->m_hEdit != nullptr)
+            {
+                ::InvalidateRect(self->m_hEdit, nullptr, TRUE);
+            }
+        }
     }
 
     // 失去焦点就退出编辑（点别处时自动回到分段显示）

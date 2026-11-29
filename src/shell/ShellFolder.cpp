@@ -774,10 +774,23 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             THROW_IF_FAILED(::SHCreateItemFromParsingName(path.c_str(), nullptr,
                                                           IID_PPV_ARGS(shellItem.put())));
 
+            // 个别非法 / 失效名字解析后接口可能是空的，这里先判空再往下解引用，
+            // 否则空指针调 BindToHandler 就是 0xC0000005（SEH 访问违例），
+            // /EHsc 的 catch(...) 兜不住，进程直接硬崩。
+            if (shellItem == nullptr)
+            {
+                THROW_HR(E_INVALIDARG);
+            }
+
             // IShellItem → IShellFolder
             // BHID_SFObject 就是「给我这个项对应的 IShellFolder」
             THROW_IF_FAILED(shellItem->BindToHandler(nullptr, BHID_SFObject,
                                                      IID_PPV_ARGS(folder.put())));
+
+            if (folder == nullptr)
+            {
+                THROW_HR(E_INVALIDARG);
+            }
 
             // 什么情况下要给子项存 PIDL：
             //   1. 当前目录是 Shell 命名空间（"::{GUID}"、"shell:…"）——解析名拼不回来；
@@ -817,7 +830,18 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             enumFlags |= SHCONTF_INCLUDEHIDDEN;
         }
 
+        if (folder == nullptr)
+        {
+            THROW_HR(E_INVALIDARG);
+        }
+
         THROW_IF_FAILED(folder->EnumObjects(nullptr, enumFlags, enumList.put()));
+
+        // 枚举器也可能为空（目录打不开 / 权限被拒），先判空再 Next，避免空指针崩
+        if (enumList == nullptr)
+        {
+            THROW_HR(E_INVALIDARG);
+        }
 
         // ---------------- 第 4 步：逐个取子项 ----------------
         LPITEMIDLIST childPidl = nullptr;

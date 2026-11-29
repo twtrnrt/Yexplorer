@@ -740,6 +740,9 @@ void MainWindow::CreateChildControls()
         // 点了某一段（比如 "C:" 或 "Windows"）就跳到那个目录
         m_addressBar.SetNavigateCallback([this](const std::wstring& path)
         {
+            // 回车提交时编辑框还没收起（失败要保留编辑框染红）；点分段跳转时
+            // 本来就不在编辑态。记下来源，枚举失败时按这个决定要不要染红编辑框。
+            m_navFromEdit = m_addressBar.IsEditing();
             NavigateToPath(path);
         });
     }
@@ -2684,8 +2687,10 @@ void MainWindow::NavigateToPath(const std::wstring& path)
     }
 
     Logger::Info(L"导航到：" + path);
-    m_history.NavigateTo(path);
-    StartEnumeration(path);
+
+    // 历史栈推迟到枚举成功后再记：万一这个路径打不开，不污染后退 / 向上。
+    // m_navFromEdit 由地址栏回调按当时是否处于编辑态填好。
+    StartEnumeration(path, /*pushHistory=*/true);
 }
 
 // ============================================================================
@@ -4016,48 +4021,13 @@ void MainWindow::GoUp()
 // 枚举
 // ============================================================================
 
-void MainWindow::StartEnumeration(const std::wstring& path)
+// 按路径类型把地址栏切成对应写法：
+//   1) 虚拟命名空间（「此电脑」这种，路径是 ::{GUID}）：整条显示系统给的名字；
+//   2) 在系统文件夹（桌面 / 下载 / 文档 / 图片 / 音乐 / 视频）之下的目录：
+//      折叠成「下载 > 2025 > …」，第一段点着能回那个系统文件夹；
+//   3) 其它普通目录：完整的 C: > Users > … > 当前目录，每段都能点。
+void MainWindow::ApplyAddressBar(const std::wstring& path)
 {
-    m_enumToken.Cancel();
-    if (m_enumThread.joinable())
-    {
-        m_enumThread.join();
-    }
-
-    // 不再等待后台文件作业收尾：复制 / 移动 / 删除在各自线程跑，
-    // 导航、开标签、切标签都不该被它堵住。作业完成会自己发
-    // WM_APP_OPERATION_DONE 刷新当前目录；写盘途中枚举可能看到中间态，
-    // 半成品的过滤 / 冻结口径后续阶段再处理。
-    m_enumToken.Reset();
-
-    {
-        std::lock_guard<std::mutex> lock(m_resultMutex);
-        m_result      = nullptr;
-        m_resultReady = false;
-        m_enumPath    = path;
-    }
-
-    // 只有"换了目录"才把旧列表清掉；
-    // 同一个目录刷新（F5、粘贴完成、增删之后）保留现有内容，
-    // 等新结果到了再做局部更新。否则列表会先空一下再填满，看着就是整表刷新。
-    std::wstring shownPath = m_fileListView.CurrentPath();
-    bool         isSameDir = !shownPath.empty() && _wcsicmp(shownPath.c_str(), path.c_str()) == 0;
-
-    if (!isSameDir)
-    {
-        m_fileListView.SetResult(nullptr);
-    }
-
-    // 地址栏立即反映新路径
-    //
-    // 三种写法：
-    //   1) 虚拟命名空间（「此电脑」这种，路径是 ::{GUID}）：整条显示系统给的名字；
-    //   2) 在系统文件夹（桌面 / 下载 / 文档 / 图片 / 音乐 / 视频）之下的目录：
-    //      折叠成「下载 > 2025 > …」，第一段点着能回那个系统文件夹；
-    //   3) 其它普通目录：完整的 C: > Users > … > 当前目录，每段都能点。
-    //
-    // 之前是"只要显示名和真实路径不一样就整条只写名字"，导致从列表里
-    // 双击任何一个普通文件夹进去，地址栏都只剩一个名字、没有可点的上级路径。
     std::wstring displayPath = DisplayNameFor(path);
 
     const bool isShellNamespace = (path.compare(0, 2, L"::") == 0 ||
@@ -4080,6 +4050,66 @@ void MainWindow::StartEnumeration(const std::wstring& path)
         {
             m_addressBar.SetPathWithLabel(path, displayPath, false);
         }
+    }
+}
+
+void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
+{
+    m_enumToken.Cancel();
+    if (m_enumThread.joinable())
+    {
+        m_enumThread.join();
+    }
+
+    // 不再等待后台文件作业收尾：复制 / 移动 / 删除在各自线程跑，
+    // 导航、开标签、切标签都不该被它堵住。作业完成会自己发
+    // WM_APP_OPERATION_DONE 刷新当前目录；写盘途中枚举可能看到中间态，
+    // 半成品的过滤 / 冻结口径后续阶段再处理。
+    m_enumToken.Reset();
+
+    {
+        std::lock_guard<std::mutex> lock(m_resultMutex);
+        m_enumPath    = path;
+
+        // 主动跳转在成功前不动旧结果槽：先把上一次成功的结果备份起来，万一
+        // 枚举失败就回填，状态栏 / 导航状态跟着保留的旧窗口退回旧目录。
+        // 刷新 / 切标签 / 后退前进维持原来的口径，先清空槽等待新结果。
+        if (pushHistory)
+        {
+            m_pendingOldResult = m_result;
+            m_pendingOldReady  = m_resultReady;
+        }
+        else
+        {
+            m_result      = nullptr;
+            m_resultReady = false;
+        }
+    }
+
+    // 本次枚举的落地口径：主动跳转成功后才入历史栈；非编辑来源（刷新 / 切标签 /
+    // 后退前进）不可能来自地址栏编辑框，失败也不需要染红编辑框。
+    m_pendingPushHistory = pushHistory;
+    if (!pushHistory)
+    {
+        m_navFromEdit = false;
+    }
+
+    // 只有"换了目录"才把旧列表清掉；
+    // 同一个目录刷新（F5、粘贴完成、增删之后）保留现有内容，
+    // 等新结果到了再做局部更新。否则列表会先空一下再填满，看着就是整表刷新。
+    std::wstring shownPath = m_fileListView.CurrentPath();
+    bool         isSameDir = !shownPath.empty() && _wcsicmp(shownPath.c_str(), path.c_str()) == 0;
+
+    // 主动跳转先不做占位：旧列表、地址栏、标题都保留到枚举成功再换；
+    // 万一路径打不开，原样停在旧窗口上，不清空、不刷空白。
+    if (!isSameDir && !pushHistory)
+    {
+        m_fileListView.SetResult(nullptr);
+    }
+
+    if (!pushHistory)
+    {
+        ApplyAddressBar(path);
     }
 
     // 切标签时如果这个目录有缓存，直接复用，不再起枚举线程。
@@ -4104,15 +4134,16 @@ void MainWindow::StartEnumeration(const std::wstring& path)
     //   同目录刷新（F5 / 自动感知变化 / 粘贴完成 / 新建之后重扫）→ 标题一个字都不动
     // 之前每次刷新都会先写「（加载中…）」再写「（14 项）」，这两段文字来回切，
     // 看上去就是标题栏括号里一直在闪。
-    if (!isSameDir)
+    if (!isSameDir && !pushHistory)
     {
+        std::wstring displayPath = DisplayNameFor(path);
         m_lastTitle = std::wstring(kWindowTitleBase) + L" - " + displayPath;
         ::SetWindowTextW(m_hWnd, m_lastTitle.c_str());
     }
 
     // 状态栏同理：只有换目录时才切成「正在读取…」，
     // 同一目录刷新期间保持原来的「14 个项目」不动
-    if (!isSameDir)
+    if (!isSameDir && !pushHistory)
     {
         UpdateStatusBar();
     }
@@ -8398,9 +8429,10 @@ void MainWindow::OnEnumerationDone()
 
     // ------------------------------------------------------------
     // 枚举失败（路径不存在 / 不是合法位置 / 无权限…）：
-    // 提前认账，不拿空结果去排序、刷列表、刷标题、刷左栏选中或起目录监视，
-    // 避免后续再对这条坏路径做 Shell 解析时空指针。界面上只把地址栏标红、
-    // 追加提示，用户点进去改路径即可。
+    // 先认账，不拿空结果去排序、刷列表、刷标题、刷左栏选中或起目录监视。
+    // 主动跳转在枚举前就没动过旧窗口，这里原样保留：旧列表 / 地址栏 / 标题 /
+    // 左栏 / 监视器都保持上一次成功的样子。来自地址栏回车的，保留编辑框并把
+    // 字染红；状态栏给一句提示。坏路径不进历史栈。
     // ------------------------------------------------------------
     if (FAILED(static_cast<HRESULT>(result->hr)))
     {
@@ -8410,14 +8442,45 @@ void MainWindow::OnEnumerationDone()
         if (shell::IsUnderTempRoot(result->path))
         {
             HandleTempRootEnumerationFailure(result->path);
+            m_pendingOldResult.reset();
+            m_pendingPushHistory = false;
+            m_navFromEdit         = false;
             return;
         }
 
-        m_addressBar.SetPathError(true);
+        // 回填枚举前备份的旧结果：状态栏 / 导航状态跟着保留的旧窗口退回旧目录，
+        // 不挂在"正在读取…"上。
+        {
+            std::lock_guard<std::mutex> lock(m_resultMutex);
+            m_result      = m_pendingOldResult;
+            m_resultReady = m_pendingOldReady;
+        }
+        m_pendingOldResult.reset();
+
+        // 来自地址栏回车：编辑框还开着，把文字染红；用户一改字就恢复黑色。
+        // 点分段 / 按钮 / 向上等非编辑来源，本来就没开编辑框，只给状态栏提示。
+        if (m_navFromEdit)
+        {
+            m_addressBar.SetEditError(true);
+        }
+
+        ShowStatusHint(L"路径异常请检查！");
         UpdateNavigationState();
-        UpdateStatusBar();
+
+        m_pendingPushHistory = false;
+        m_navFromEdit         = false;
         return;
     }
+
+    // 主动跳转（地址栏回车 / 双击目录 / 点分段 / 向上 / 消息跳转）：
+    // 枚举已经成功，这时才把路径压进历史栈；失败的路径不进栈，不污染后退 / 向上。
+    if (m_pendingPushHistory)
+    {
+        m_history.NavigateTo(result->path);
+    }
+    m_pendingPushHistory = false;
+    m_navFromEdit        = false;
+    m_pendingOldResult.reset();
 
     // 记下"当前显示的是不是压缩包内部"：右键菜单、剪切、删除都按它决定能力
     // （zip 内部能剪能删，rar/7z 这类只读，菜单只给「打开 / 复制」）
@@ -8574,6 +8637,11 @@ void MainWindow::OnEnumerationDone()
     {
         m_shellWindowHost->UpdateFolder(result->path);
     }
+
+    // 地址栏落地：主动跳转在枚举前没切地址栏，成功后按新路径切回分段显示；
+    // 同时收起提交时还开着的编辑框（失败分支才保留编辑框染红）。
+    ApplyAddressBar(result->path);
+    m_addressBar.EndEditing();
 
     // 标题也只在内容真的变了才重设（道理同 UpdateTitle：避免任务栏闪）
     {
