@@ -95,6 +95,10 @@ static const UINT     kIconWarmDelayMs      = 1200;
 static const UINT_PTR kDropSwitchTimerId    = 3;
 static const UINT     kDropSwitchDelayMs    = 300;
 
+// 撤销 / 重做置灰时的状态栏临时提示：一次性定时器，到时把状态栏恢复成"N 个项目"计数
+static const UINT_PTR kStatusHintTimerId    = 4;
+static const UINT     kStatusHintDelayMs    = 2500;
+
 // 自定义消息：选中项变了，延迟刷状态栏
 //
 // 为什么要延迟：虚拟列表（LVS_OWNERDATA）在 Shift 多选这种"一次性改一大段"的情况下，
@@ -1726,6 +1730,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
             return 0;
         }
+        if (wParam == kStatusHintTimerId)
+        {
+            // 状态栏临时提示到期：清掉提示缓存，让 UpdateStatusBar 把"N 个项目"写回去
+            ::KillTimer(m_hWnd, kStatusHintTimerId);
+            m_lastStatusText.clear();
+            UpdateStatusBar();
+            return 0;
+        }
         break;
 
     // --------------------------------------------------------------
@@ -1833,34 +1845,29 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 
         Logger::Info(L"文件操作完成");
 
-        // 记进撤销栈（操作成功才记，失败/取消不留记录）
-        // 永久删除例外：文件已经绕过回收站，没法还原，记了也是假的撤销
+        // 回填发起时占的那条撤销记录：副本名 / 目标路径这时才拿到。
+        // 永久删除、建快捷方式发起时就没占位，这里找不到记录会安全跳过。
         if (job->kind == FileOperationKind::Delete && !job->permanent)
         {
-            UndoRecord record;
-            record.kind        = UndoKind::Delete;
-            record.beforePaths = job->sourcePaths;   // 原路径：撤销时按它从回收站还原
-            PushUndoRecord(record);
+            // 删除按原路径从回收站还原，撤销用 beforePaths（占位时已填），不需要 afterPaths
+            CompletePendingUndo(job->id, {});
         }
         else if (job->kind == FileOperationKind::Move ||
                  job->kind == FileOperationKind::Copy)
         {
-            UndoRecord record;
-            record.kind        = (job->kind == FileOperationKind::Move) ? UndoKind::Move
-                                                                          : UndoKind::Copy;
-            record.beforePaths = job->sourcePaths;
+            std::vector<std::wstring> afterPaths;
 
             if (job->virtualResults != nullptr)
             {
                 // 虚拟文件粘贴：源在远程电脑上，本机只有"粘到哪了"，
                 // 所以撤销就是按这些目标路径删掉（UndoKind::Copy 的逻辑正好是这个）
-                record.afterPaths = *job->virtualResults;
+                afterPaths = *job->virtualResults;
             }
             else if (job->copyResults != nullptr && !job->copyResults->empty())
             {
                 // 同目录复制：副本被自动加了「 - 副本」后缀，按后台回传的真实路径删，
                 // 拿原名拼会误删到原版。
-                record.afterPaths = *job->copyResults;
+                afterPaths = *job->copyResults;
             }
             else
             {
@@ -1868,22 +1875,19 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 {
                     // 操作完成后这一项在目标目录里；用户中途改名会导致找不到，
                     // 撤销时那种项就静默跳过，不影响其它项
-                    record.afterPaths.push_back(
+                    afterPaths.push_back(
                         JoinDirectoryFile(job->targetDirectory, FileNameOf(source)));
                 }
             }
 
-            // 一项都没记下来就不压栈，免得出现"撤销 复制"点了却什么都不做
-            if (!record.afterPaths.empty())
-            {
-                PushUndoRecord(record);
-            }
+            CompletePendingUndo(job->id, afterPaths);
         }
     }
     else
     {
-        // 失败（含用户在进度框点取消）：保留剪贴板，用户可以直接重试
+        // 失败（含用户在进度框点取消）：摘掉发起时占的位置，保留剪贴板可直接重试
         Logger::Error(L"文件操作失败：" + Logger::FormatHresult(hr));
+        DropPendingUndo(job->id);
     }
 
     // 虚拟文件粘贴：失败/取消/部分失败时给用户一句明确提示（日志里有细节）
@@ -5021,6 +5025,10 @@ bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
                        static_cast<WPARAM>(result), static_cast<LPARAM>(jobId));
     });
 
+    // 发起即占撤销位（永久删除 / 建快捷方式在内部判断跳过）；
+    // 作业在跑期间这条 pending，撤销入口置灰，完成回传后回填解除。
+    PushPendingUndo(*job);
+
     return true;
 }
 
@@ -5351,25 +5359,109 @@ void MainWindow::ClearUndoHistory()
     m_undo.Clear();
 }
 
-
-void MainWindow::PerformUndo(bool fromKeyboard)
+// ---------------------------------------------------------------------------
+// 后台作业撤销占位
+//
+// 发起时先在撤销栈占一条"进行中"记录（pending=true）；作业成功回传后由
+// CompletePendingUndo 回填真实路径、解除 pending；失败 / 取消由 DropPendingUndo 摘掉。
+// 这样菜单能按发起顺序看到这条，没跑完就置灰，而不是跑完全程才冒出来。
+// ---------------------------------------------------------------------------
+void MainWindow::PushPendingUndo(const FileOperationJob& job)
 {
-    if (AnyOperationRunning())
+    // 永久删除：绕过回收站，没法还原，不占撤销位
+    if (job.kind == FileOperationKind::Delete && job.permanent)
     {
-        Logger::Warn(L"有文件操作正在进行，撤销先不执行");
         return;
     }
 
+    // 拖放建快捷方式：没有源路径、也不回传副本结果，按原口径不进撤销栈
+    if (job.sourcePaths.empty() && !job.virtualPaste)
+    {
+        return;
+    }
+
+    UndoRecord record;
+    record.jobId      = job.id;
+    record.pending    = true;
+    record.beforePaths = job.sourcePaths;
+
+    switch (job.kind)
+    {
+    case FileOperationKind::Delete: record.kind = UndoKind::Delete; break;
+    case FileOperationKind::Move:  record.kind = UndoKind::Move;   break;
+    case FileOperationKind::Copy:  record.kind = UndoKind::Copy;    break;
+    default: return;
+    }
+
+    m_undo.Push(record);
+}
+
+void MainWindow::CompletePendingUndo(int jobId, const std::vector<std::wstring>& afterPaths)
+{
+    UndoRecord* record = m_undo.FindUndoByJobId(jobId);
+    if (record == nullptr)
+    {
+        return;
+    }
+
+    // 删除按原路径从回收站还原，撤销只用 beforePaths（占位时已填），本来就没有 afterPaths；
+    // 复制 / 移动一项结果都没记下来才不留假撤销，直接摘掉。
+    const bool hasResult = !afterPaths.empty() || record->kind == UndoKind::Delete;
+    if (!hasResult)
+    {
+        m_undo.RemoveUndoByJobId(jobId);
+        return;
+    }
+
+    record->afterPaths = afterPaths;
+    record->pending    = false;
+}
+
+void MainWindow::DropPendingUndo(int jobId)
+{
+    m_undo.RemoveUndoByJobId(jobId);
+}
+
+// 状态栏临时提示：写一句提示，几秒后由定时器自动恢复成"N 个项目"计数
+void MainWindow::ShowStatusHint(const std::wstring& text)
+{
+    if (m_hStatusBar == nullptr)
+    {
+        return;
+    }
+
+    // 记下提示文案，挡住 UpdateStatusBar 在定时器触发前把它盖掉
+    m_lastStatusText = text;
+    ::SendMessageW(m_hStatusBar, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(text.c_str()));
+
+    ::KillTimer(m_hWnd, kStatusHintTimerId);
+    ::SetTimer(m_hWnd, kStatusHintTimerId, kStatusHintDelayMs, nullptr);
+}
+
+
+void MainWindow::PerformUndo(bool fromKeyboard)
+{
     if (!m_undo.CanUndo())
     {
         Logger::Info(L"撤销：没有可撤销的步骤");
         return;
     }
 
+    const UndoRecord* topUndo = m_undo.TopUndo();
+
+    // 栈顶那步还在后台跑：整条锁住（不跳过它去撤更早的，免得顺序对不上），
+    // 状态栏提示一句，不弹框。
+    if (topUndo->pending)
+    {
+        ShowStatusHint(L"操作尚未完成，暂不能撤销");
+        Logger::Info(L"撤销：栈顶操作进行中，先不执行");
+        return;
+    }
+
     // 批量重命名：只能在右键菜单里撤，Ctrl+Z 不响应（用户拍板）。
     // 这里是"整条不执行"，不是"跳过这条去撤上一条"——跳过去会让撤销和用户看到的
     // 操作顺序对不上，太容易误删。
-    if (fromKeyboard && m_undo.TopUndo()->batchRename)
+    if (fromKeyboard && topUndo->batchRename)
     {
         Logger::Info(L"撤销：批量重命名不支持 Ctrl+Z，请用右键菜单里的「撤销 批量重命名」");
         return;
@@ -5475,20 +5567,24 @@ void MainWindow::PerformUndo(bool fromKeyboard)
 // ---------------------------------------------------------------------------
 void MainWindow::PerformRedo(bool fromKeyboard)
 {
-    if (AnyOperationRunning())
-    {
-        Logger::Warn(L"有文件操作正在进行，恢复先不执行");
-        return;
-    }
-
     if (!m_undo.CanRedo())
     {
         Logger::Info(L"恢复：没有可恢复的步骤");
         return;
     }
 
+    const UndoRecord* topRedo = m_undo.TopRedo();
+
+    // 和撤销对称：栈顶那步还在跑就整条锁住，状态栏提示一句
+    if (topRedo->pending)
+    {
+        ShowStatusHint(L"操作尚未完成，暂不能恢复");
+        Logger::Info(L"恢复：栈顶操作进行中，先不执行");
+        return;
+    }
+
     // 和撤销对称：批量重命名的重做也只能走右键菜单，Ctrl+Y 不碰它
-    if (fromKeyboard && m_undo.TopRedo()->batchRename)
+    if (fromKeyboard && topRedo->batchRename)
     {
         Logger::Info(L"恢复：批量重命名不支持 Ctrl+Y，请用右键菜单里的「恢复 批量重命名」");
         return;

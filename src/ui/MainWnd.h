@@ -389,6 +389,16 @@ private:
     core::UndoStack m_undo;
 
     void PushUndoRecord(const UndoRecord& record);   // 操作成功后压栈（同时清空重做栈）
+
+    // 后台作业撤销占位：发起时先占一条"进行中"记录；成功回填路径并解除 pending；失败 / 取消摘掉。
+    // 不进撤销栈的作业（永久删除、拖放建快捷方式）在 PushPendingUndo 里直接跳过。
+    void PushPendingUndo(const FileOperationJob& job);
+    void CompletePendingUndo(int jobId, const std::vector<std::wstring>& afterPaths);
+    void DropPendingUndo(int jobId);
+
+    // 状态栏临时提示（几秒后由定时器自动恢复成"N 个项目"计数）
+    void ShowStatusHint(const std::wstring& text);
+
     void PerformUndo(bool fromKeyboard);             // fromKeyboard=true 是 Ctrl+Z，false 是右键「撤销」
     void PerformRedo(bool fromKeyboard);             // fromKeyboard=true 是 Ctrl+Y，false 是右键「恢复」
     void ClearUndoHistory();                         // 清空两栈

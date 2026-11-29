@@ -45,6 +45,12 @@ struct UndoRecord
     // 批量重命名专用：这条照样在撤销栈里、右键「撤销」能撤，
     // 但 Ctrl+Z / Ctrl+Y 会被拦掉（用户拍板：批量改名不能走快捷键）。
     bool batchRename = false;
+
+    // 后台作业（复制 / 移动 / 删除）发起时先占一条位置，标成"进行中"；
+    // 作业成功回传后回填真实路径、置成已完成；失败 / 取消则把这条摘掉。
+    // pending=true 时撤销入口置灰，Ctrl+Z 只给状态栏提示、不执行。
+    bool                       pending = false;
+    int                        jobId = 0;    // 关联的后台作业号（同步操作为 0）
 };
 
 class UndoStack
@@ -72,6 +78,12 @@ public:
     // 拿走栈顶（调用方执行完再 PushRedo / PushUndoOnly）
     UndoRecord TakeUndo();
     UndoRecord TakeRedo();
+
+    // 按后台作业号在撤销栈里找占位记录（找不到返回 nullptr；返回的指针可改，用于回填 / 解除 pending）
+    UndoRecord* FindUndoByJobId(int jobId);
+
+    // 作业失败 / 取消：按作业号把占位记录从撤销栈摘掉，不留一条永远灰着的死条目
+    void RemoveUndoByJobId(int jobId);
 
     void ClearRedo() { m_redo.clear(); }
     void Clear();

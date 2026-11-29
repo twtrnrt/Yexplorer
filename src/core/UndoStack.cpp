@@ -76,6 +76,41 @@ void UndoStack::Clear()
     m_redo.clear();
 }
 
+UndoRecord* UndoStack::FindUndoByJobId(int jobId)
+{
+    if (jobId <= 0)
+    {
+        return nullptr;
+    }
+
+    for (auto& record : m_undo)
+    {
+        if (record.jobId == jobId)
+        {
+            return &record;
+        }
+    }
+
+    return nullptr;
+}
+
+void UndoStack::RemoveUndoByJobId(int jobId)
+{
+    if (jobId <= 0)
+    {
+        return;
+    }
+
+    for (auto it = m_undo.begin(); it != m_undo.end(); ++it)
+    {
+        if (it->jobId == jobId)
+        {
+            m_undo.erase(it);
+            break;
+        }
+    }
+}
+
 const wchar_t* UndoStack::VerbText(UndoKind kind)
 {
     switch (kind)

@@ -311,16 +311,24 @@ ui::MenuSpec MakeUndoRedoSpec(bool redo, const core::UndoRecord* top, UINT comma
     spec.command = command;
 
     const wchar_t* verb = nullptr;
+    bool pending = false;
     if (top != nullptr)
     {
         verb = top->batchRename ? L"批量重命名" : core::UndoStack::VerbText(top->kind);
+        pending = top->pending;
     }
 
+    // 栈空：整条不出现。栈顶那步还在后台跑：条目保留显示但置灰，文案标注「进行中」。
     spec.available = (verb != nullptr);
     if (verb != nullptr)
     {
-        spec.text = std::wstring(redo ? L"恢复 " : L"撤销 ") + verb +
-                    (redo ? L"(&E)" : L"(&U)");
+        spec.text = std::wstring(redo ? L"恢复 " : L"撤销 ") + verb;
+        if (pending)
+        {
+            spec.text += L"（进行中）";
+            spec.flags |= MF_GRAYED;
+        }
+        spec.text += redo ? L"(&E)" : L"(&U)";
     }
     else
     {
