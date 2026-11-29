@@ -28,10 +28,14 @@ namespace shellops
 
 // 把若干项复制到目标目录
 // owner：主窗口句柄，系统的进度框/确认框会挂在它上面
+// outCopiedPaths：可选出参，回传同目录复制时系统自动改名后的真实副本完整路径
+//   （如「报告 - 副本.docx」）；跨目录复制名字不变，不填，由调用方按原名拼。
+//   撤销复制要按这份真实路径删副本，填原名会误删到原版。
 // 返回 S_OK 表示成功；用户在冲突框里点了"取消"会返回一个失败码
 HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
-                  HWND owner);
+                  HWND owner,
+                  std::vector<std::wstring>* outCopiedPaths = nullptr);
 
 // 把若干项移动到目标目录（剪切粘贴用这个）
 HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,

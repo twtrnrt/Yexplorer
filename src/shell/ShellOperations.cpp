@@ -246,7 +246,8 @@ namespace shellops
 // ============================================================================
 HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
-                  HWND owner)
+                  HWND owner,
+                  std::vector<std::wstring>* outCopiedPaths)
 {
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
@@ -288,6 +289,18 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                             ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
 
             std::wstring newName = MakeCopyName(targetDirectory, sourcePath, isFolder);
+
+            // 把真实副本完整路径带回给撤销记录：同目录复制会自动加「 - 副本」后缀，
+            // 撤销时必须按这个名字删，拿原名拼会误删到原版。
+            if (outCopiedPaths != nullptr)
+            {
+                std::wstring dir = targetDirectory;
+                if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/')
+                {
+                    dir += L'\\';
+                }
+                outCopiedPaths->push_back(dir + newName);
+            }
 
             // 第 4 个参数是进度回调接口，不需要就传 nullptr
             hr = operation->CopyItem(item.get(), target.get(), newName.c_str(), nullptr);

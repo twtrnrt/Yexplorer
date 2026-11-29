@@ -1824,6 +1824,12 @@ void MainWindow::OnOperationDone(HRESULT hr)
                 // 所以撤销就是按这些目标路径删掉（UndoKind::Copy 的逻辑正好是这个）
                 record.afterPaths = *m_pendingVirtualResults;
             }
+            else if (m_pendingCopyResults != nullptr && !m_pendingCopyResults->empty())
+            {
+                // 同目录复制：副本被自动加了「 - 副本」后缀，按后台回传的真实路径删，
+                // 拿原名拼会误删到原版。
+                record.afterPaths = *m_pendingCopyResults;
+            }
             else
             {
                 for (const std::wstring& source : m_operationPaths)
@@ -1856,6 +1862,7 @@ void MainWindow::OnOperationDone(HRESULT hr)
 
     m_pendingVirtualResults.reset();
     m_pendingVirtualMessage.reset();
+    m_pendingCopyResults.reset();
 
     m_clearClipboardWhenDone = false;
 
@@ -4286,14 +4293,19 @@ void MainWindow::DoPaste()
     m_operationPaths = paths;
     m_operationTargetDirectory = targetDirectory;   // 撤销时要按这个目录算"粘贴到哪了"
 
+    // 复制时由后台线程回传真实副本路径（同目录复制带「 - 副本」后缀），供撤销记录用；
+    // 剪切不涉及副本，置空，避免上一次复制的残留被误用。
+    auto copyResults = std::make_shared<std::vector<std::wstring>>();
+    m_pendingCopyResults = isCut ? nullptr : copyResults;
+
     Logger::Info(L"开始粘贴 " + std::to_wstring(paths.size()) + L" 项到 " + targetDirectory +
                  (isCut ? L"（移动）" : L"（复制）"));
 
-    RunFileOperationAsync([paths, targetDirectory, owner, isCut]() -> HRESULT
+    RunFileOperationAsync([paths, targetDirectory, owner, isCut, copyResults]() -> HRESULT
     {
         return isCut
                ? shellops::MoveItems(paths, targetDirectory, owner)
-               : shellops::CopyItems(paths, targetDirectory, owner);
+               : shellops::CopyItems(paths, targetDirectory, owner, copyResults.get());
     });
 }
 
@@ -7736,11 +7748,15 @@ void MainWindow::PerformDropFromOutside(const std::vector<std::wstring>& sources
     m_operationPaths = usableSources;
     m_operationTargetDirectory = targetDirectory;   // 撤销时要按这个目录算"放到了哪"
 
-    RunFileOperationAsync([usableSources, targetDirectory, owner, isMove]() -> HRESULT
+    // 复制时由后台线程回传真实副本路径（同目录复制带「 - 副本」后缀）；移动置空。
+    auto copyResults = std::make_shared<std::vector<std::wstring>>();
+    m_pendingCopyResults = isMove ? nullptr : copyResults;
+
+    RunFileOperationAsync([usableSources, targetDirectory, owner, isMove, copyResults]() -> HRESULT
     {
         return isMove
                ? shellops::MoveItems(usableSources, targetDirectory, owner)
-               : shellops::CopyItems(usableSources, targetDirectory, owner);
+               : shellops::CopyItems(usableSources, targetDirectory, owner, copyResults.get());
     });
 
     // 目标目录正好是当前显示的目录，完成刷新后要选中新出现的项

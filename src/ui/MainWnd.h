@@ -877,6 +877,10 @@ private:
     // 后台线程写完的目标路径清单（只在 PostMessage 之前写一次，界面线程取用）
     std::shared_ptr<std::vector<std::wstring>>   m_pendingVirtualResults;
 
+    // 同目录复制时后台线程回传的真实副本路径（带「 - 副本」后缀），供撤销记录使用；
+    // 跨目录复制名字不变，留空，入栈段回退到按原名拼。
+    std::shared_ptr<std::vector<std::wstring>>   m_pendingCopyResults;
+
     // 后台线程给界面留的一句话提示（取消 / 有失败项时弹窗用）
     std::shared_ptr<std::wstring>                m_pendingVirtualMessage;
 
