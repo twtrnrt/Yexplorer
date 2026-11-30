@@ -424,7 +424,10 @@ private:
     // 后台线程里执行一条撤销 / 重做记录（不碰界面控件，只调 Shell / 文件 API）。
     // 返回 S_OK 表示整批成功；失败码表示整批失败 / 取消，调用方据此决定压不压回栈。
     // outRecycleCount：仅删除撤销回填本次遍历数到的回收站条目数，其余类型置 -1。
-    HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner, long long* outRecycleCount);
+    // outAllMissing：撤销时记录里要动的源路径已全部不存在 → true，视为撤销目的已达到，
+    //                收尾直接摘记录、不压重做栈；部分不存在则跳过缺失项、照常执行存在项。
+    HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner,
+                              long long* outRecycleCount, bool* outAllMissing);
     HRESULT ExecuteRedoRecord(const UndoRecord& record, HWND owner);
 
     // 批量改名记录的撤销/恢复：两段式把一批文件改成另一批名字，返回失败项数
@@ -962,6 +965,10 @@ private:
         // recycleJump：本次撤销是不是「去回收站撤销」跳转分支（不跑自动还原）。
         long long                                    recycleCount = -1;
         bool                                         recycleJump   = false;
+
+        // 撤销时记录里要动的源路径已全部不存在：视为撤销目的已达到，
+        // 收尾直接摘除该步记录、不压重做栈（没有可重做的东西）。
+        bool                                         allSourceMissing = false;
 
         std::thread                                  thread;
         std::atomic<bool>                            running{ true };

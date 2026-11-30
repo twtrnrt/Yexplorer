@@ -1845,28 +1845,38 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
             }
             else if (SUCCEEDED(hr))
             {
-                UndoRecord record = job->record;
-                // 移到对侧栈前清掉进行中标记和作业号，否则会被当成还在跑而误置灰
-                record.pending = false;
-                record.jobId  = 0;
-                m_undo.RemoveUndoByJobId(job->id);
-
-                // 「新建」撤销后没法重做（原文件内容已经没了），清掉重做栈
-                if (record.kind == UndoKind::Create)
+                if (job->allSourceMissing)
                 {
-                    m_undo.ClearRedo();
+                    // 要动的源项已全部不在：撤销目的已达到，直接摘掉这步记录，
+                    // 不压重做栈（源都没了，没有可重做的东西）。
+                    m_undo.RemoveUndoByJobId(job->id);
+                    Logger::Info(L"撤销：目标项已全部不存在，视为完成，摘除该步记录");
                 }
                 else
                 {
-                    m_undo.PushRedo(record);
-                }
+                    UndoRecord record = job->record;
+                    // 移到对侧栈前清掉进行中标记和作业号，否则会被当成还在跑而误置灰
+                    record.pending = false;
+                    record.jobId  = 0;
+                    m_undo.RemoveUndoByJobId(job->id);
 
-                // 自动撤销遍历带回的回收站条目数：按阈值翻分支
-                if (job->recycleCount >= 0)
-                {
-                    m_recycleBranch = (job->recycleCount >= kRecycleItemThreshold) ? 1 : 0;
+                    // 「新建」撤销后没法重做（原文件内容已经没了），清掉重做栈
+                    if (record.kind == UndoKind::Create)
+                    {
+                        m_undo.ClearRedo();
+                    }
+                    else
+                    {
+                        m_undo.PushRedo(record);
+                    }
+
+                    // 自动撤销遍历带回的回收站条目数：按阈值翻分支
+                    if (job->recycleCount >= 0)
+                    {
+                        m_recycleBranch = (job->recycleCount >= kRecycleItemThreshold) ? 1 : 0;
+                    }
+                    Logger::Info(L"撤销完成");
                 }
-                Logger::Info(L"撤销完成");
             }
             else
             {
@@ -5706,11 +5716,21 @@ void MainWindow::ShowStatusHint(const std::wstring& text)
 }
 
 
+// 判断一条路径在磁盘上是否还在（文件、文件夹都算存在）；找不到返回 false。
+// 撤销前用它筛掉已经消失的源项：这些项等于"撤销目的已经达到"，不必再动。
+static bool UndoSourceExists(const std::wstring& path)
+{
+    if (path.empty()) return false;
+    const DWORD attr = ::GetFileAttributesW(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES;
+}
+
 // ---------------------------------------------------------------------------
 // 后台线程里执行一条撤销记录（不碰界面控件，只调 Shell / 文件 API）。
 // 移动按目标目录分组批量；删除整批；批量改名走两段式。返回整批成败。
 // ---------------------------------------------------------------------------
-HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner, long long* outRecycleCount)
+HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
+                                     long long* outRecycleCount, bool* outAllMissing)
 {
     HRESULT lastHr = S_OK;
 
@@ -5719,30 +5739,63 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner, long
     {
         *outRecycleCount = -1;
     }
+    // 默认存在可执行项；只有下面各分支筛完一个都不剩时，才置 true
+    if (outAllMissing != nullptr)
+    {
+        *outAllMissing = false;
+    }
 
     switch (record.kind)
     {
     case UndoKind::Create:
     case UndoKind::Copy:
     {
-        // 把多出来的项删掉（进回收站，整批一次）
-        if (!record.afterPaths.empty())
+        // 先筛掉已经不存在的副本：它们当初是"多出来的项"，现在已经没了，
+        // 等于这步撤销的目的已经达到，不必再删；仍在的项整批删进回收站。
+        std::vector<std::wstring> targets;
+        for (const std::wstring& p : record.afterPaths)
         {
-            lastHr = shellops::DeleteItems(record.afterPaths, owner);
+            if (UndoSourceExists(p))
+            {
+                targets.push_back(p);
+            }
+            else
+            {
+                Logger::Info(L"撤销：副本已不存在，跳过：" + p);
+            }
+        }
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = targets.empty();
+        }
+        if (!targets.empty())
+        {
+            lastHr = shellops::DeleteItems(targets, owner);
         }
         break;
     }
 
     case UndoKind::Move:
     {
-        // 从目标目录搬回原目录：目标 = 各 beforePaths 的父目录，按目标分组批量
+        // 从目标目录搬回原目录：目标 = 各 beforePaths 的父目录，按目标分组批量。
+        // 源（afterPaths）已经不在的配对跳过：搬不回去，等于这步撤销的目的已达到。
         std::vector<std::wstring> sources;
         std::vector<std::wstring> targets;
         const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
         for (size_t i = 0; i < count; ++i)
         {
+            if (!UndoSourceExists(record.afterPaths[i]))
+            {
+                Logger::Info(L"撤销：移动源已不存在，跳过：" + record.afterPaths[i]);
+                continue;
+            }
             sources.push_back(record.afterPaths[i]);
             targets.push_back(NavigationHistory::ParentPath(record.beforePaths[i]));
+        }
+
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = sources.empty();
         }
 
         const auto groups = GroupByTargetDirectory(sources, targets);
@@ -5773,14 +5826,26 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner, long
         }
 
         const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
+        bool anyExecuted = false;
         for (size_t i = 0; i < count; ++i)
         {
+            // 源（afterPaths）已经不在的项跳过：改不回去，等于这步撤销的目的已达到。
+            if (!UndoSourceExists(record.afterPaths[i]))
+            {
+                Logger::Info(L"撤销：重命名源已不存在，跳过：" + record.afterPaths[i]);
+                continue;
+            }
+            anyExecuted = true;
             HRESULT hr = shellops::RenameItem(record.afterPaths[i],
                                               FileNameOf(record.beforePaths[i]), owner);
             if (FAILED(hr))
             {
                 lastHr = hr;
             }
+        }
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = !anyExecuted;
         }
         break;
     }
@@ -5957,7 +6022,7 @@ void MainWindow::PerformUndo(bool fromKeyboard)
     {
         StartFileOperation(job, [this, job, record, owner]() -> HRESULT
         {
-            return ExecuteUndoRecord(record, owner, &job->recycleCount);
+            return ExecuteUndoRecord(record, owner, &job->recycleCount, &job->allSourceMissing);
         });
     }
 }
