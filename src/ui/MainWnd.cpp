@@ -5930,8 +5930,9 @@ void MainWindow::PerformUndo(bool fromKeyboard)
 
     HWND owner = m_hWnd;
 
-    // 需求八：删除撤销处于跳转分支（A=1）时，不跑自动还原——后台纯枚举计数后打开
-    // 系统回收站窗口，当前步在作业收尾时消耗；其余类型 / 自动撤销分支照旧走 ExecuteUndoRecord。
+    // 需求八：删除撤销处于跳转分支（A=1）时，不跑自动还原——先打开系统回收站窗口，
+    // 计数放后台慢慢扫、扫完回主线程翻分支；当前步在作业收尾时消耗。
+    // 其余类型 / 自动撤销分支照旧走 ExecuteUndoRecord。
     const bool jumpToBin = (record.kind == UndoKind::Delete) && (m_recycleBranch == 1);
     job->recycleJump = jumpToBin;
 
@@ -5939,16 +5940,16 @@ void MainWindow::PerformUndo(bool fromKeyboard)
     {
         StartFileOperation(job, [job, owner]() -> HRESULT
         {
-            // 后台纯枚举回收站条目数；失败保持 -1，收尾时保守停留跳转分支
-            job->recycleCount = CountRecycleBinItems();
-
-            // 打开系统资源管理器的回收站窗口，由用户手动还原
+            // 先打开系统资源管理器的回收站窗口，用户立刻能看到；不阻塞在计数上
             HINSTANCE opened = ::ShellExecuteW(nullptr, L"open", L"explorer.exe",
                                                L"shell:RecycleBinFolder", nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(opened) <= 32)
             {
                 Logger::Warn(L"打开系统回收站失败：" + std::to_wstring(static_cast<int>(reinterpret_cast<INT_PTR>(opened))));
             }
+
+            // 后台纯枚举回收站条目数；失败保持 -1，收尾时保守停留跳转分支
+            job->recycleCount = CountRecycleBinItems();
             return S_OK;
         });
     }
