@@ -49,6 +49,10 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner);
 // 不支持回收站的卷上删除是永久删除、不可撤销，调用方据此决定要不要记撤销。
 bool SupportsRecycleBin(const std::wstring& path);
 
+// 这批路径里是否存在落在「不支持回收站」卷上的项。
+// 按盘符 / UNC 卷去重，每个卷只查一次，避免同卷逐项重复调用 SHQueryRecycleBinW。
+bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths);
+
 // 永久删除若干项（不进回收站，没法撤销）。
 //
 // 和 DeleteItems 只差标志位：不带 FOF_ALLOWUNDO（不进回收站），

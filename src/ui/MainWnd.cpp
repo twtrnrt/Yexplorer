@@ -1976,16 +1976,23 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     // ------------------------------------------------------------
     if (SUCCEEDED(hr) && job->kind == FileOperationKind::Delete)
     {
+        const auto tRm0 = std::chrono::steady_clock::now();
         for (const auto& path : job->sourcePaths)
         {
             m_fileListView.RemoveItemByPath(path);
         }
+        const auto tRmDone = std::chrono::steady_clock::now();
         Logger::Info(L"删除后局部移除 " + std::to_wstring(job->sourcePaths.size()) + L" 行（未重扫目录）");
         UpdateTitle();
         UpdateStatusBar();
 
         // 删除不走重扫，当前目录内容已经变了：顺手清掉其他同目录标签的旧缓存（方案一）
         InvalidateOtherTabCaches(m_history.Current());
+        const auto tUiDone = std::chrono::steady_clock::now();
+        Logger::Info(L"[删除计时] 回传摘行=" +
+                     std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(tRmDone - tRm0).count()) +
+                     L"ms 标题/状态栏/清缓存=" +
+                     std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(tUiDone - tRmDone).count()) + L"ms");
     }
     else
     {
@@ -5025,7 +5032,9 @@ bool MainWindow::SelectedEntryPidls(const std::vector<std::wstring>& paths,
 
 void MainWindow::DoDelete(bool permanent)
 {
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
+    const auto tPick = std::chrono::steady_clock::now();
     if (selected.empty())
     {
         return;
@@ -5056,17 +5065,21 @@ void MainWindow::DoDelete(bool permanent)
     // 普通删除里，若有文件落在不支持回收站的卷（网络盘等），系统会永久删掉、
     // 撤销也还原不回来。这里视同永久删除记账：不压撤销栈，避免菜单出现一条点了
     // 也撤不回来的假撤销。删除调用仍走 DeleteItems（它内部会对这类卷放开确认框）。
+    // 按卷去重判断：同一卷只查一次，不逐项重复问。
     if (!permanent)
     {
-        for (const std::wstring& path : selected)
+        const auto tVolume = std::chrono::steady_clock::now();
+        if (shellops::HasUnsupportedRecycleBinVolume(selected))
         {
-            if (!shellops::SupportsRecycleBin(path))
-            {
-                job->permanent = true;
-                Logger::Info(L"删除：目标卷不提供回收站，按不可撤销处理（不记撤销）");
-                break;
-            }
+            job->permanent = true;
+            Logger::Info(L"删除：目标卷不提供回收站，按不可撤销处理（不记撤销）");
         }
+        const auto tAfterVolume = std::chrono::steady_clock::now();
+        Logger::Info(L"[删除计时] 主线程 取选中=" +
+                     std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(tPick - t0).count()) +
+                     L"ms 卷判断=" +
+                     std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(tAfterVolume - tVolume).count()) +
+                     L"ms 项数=" + std::to_wstring(selected.size()));
     }
 
     Logger::Info(std::wstring(permanent ? L"开始永久删除 " : L"开始删除 ") +
@@ -5385,6 +5398,8 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
         return E_INVALIDARG;
     }
 
+    const auto t0 = std::chrono::steady_clock::now();
+
     // ---- 1. 拿回收站这个虚拟文件夹 ----
     IShellItem* binItem = nullptr;
     HRESULT     hr      = ::SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr,
@@ -5405,10 +5420,12 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
         Logger::Warn(L"取回收站文件夹失败：" + Logger::FormatHresult(hr));
         return hr;
     }
+    const auto tBind = std::chrono::steady_clock::now();
 
     IEnumIDList* idList  = nullptr;
     BOOL         matched = FALSE;
     hr = binFolder->EnumObjects(owner, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &idList);
+    const auto tEnum = std::chrono::steady_clock::now();
 
     IFileOperation* operation = nullptr;
     if (SUCCEEDED(hr))
@@ -5416,6 +5433,9 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
         hr = ::CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL,
                                 IID_IFileOperation, reinterpret_cast<void**>(&operation));
     }
+
+    long long enumCount  = 0;   // 回收站枚举到的总条目数
+    long long matchCount = 0;   // 本次命中要还原的条目数
 
     if (SUCCEEDED(hr) && operation != nullptr)
     {
@@ -5425,6 +5445,7 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
         LPITEMIDLIST child = nullptr;
         while (idList->Next(1, &child, nullptr) == S_OK)
         {
+            ++enumCount;
             IShellItem2* item = nullptr;
             if (SUCCEEDED(::SHCreateItemWithParent(nullptr, binFolder, child,
                                                    IID_IShellItem2, reinterpret_cast<void**>(&item))))
@@ -5460,6 +5481,7 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
                                 operation->MoveItem(item, destination, nullptr, nullptr);
                                 destination->Release();
                                 matched = TRUE;
+                                ++matchCount;
                             }
                         }
 
@@ -5475,14 +5497,32 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
             ::CoTaskMemFree(child);
         }
 
+        const auto tScan = std::chrono::steady_clock::now();
+
+        auto elapsedMs = [](const std::chrono::steady_clock::time_point& a,
+                             const std::chrono::steady_clock::time_point& b)
+        {
+            return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+        };
+
         if (matched)
         {
+            const auto tPerform0 = std::chrono::steady_clock::now();
             hr = operation->PerformOperations();
+            const auto tPerform = std::chrono::steady_clock::now();
             Logger::Info(L"撤销删除：已从回收站还原，HRESULT=" + Logger::FormatHresult(hr));
+            Logger::Info(L"[撤销计时] 绑定=" + elapsedMs(t0, tBind) + L"ms 枚举=" + elapsedMs(tBind, tEnum) +
+                         L"ms 扫 " + std::to_wstring(enumCount) + L" 项 命中=" +
+                         std::to_wstring(matchCount) + L" 扫描=" + elapsedMs(tEnum, tScan) +
+                         L"ms Perform=" + elapsedMs(tPerform0, tPerform) + L"ms 总=" +
+                         elapsedMs(t0, tPerform) + L"ms");
         }
         else
         {
             Logger::Warn(L"撤销删除：回收站里找不到这些项（可能已被清空）");
+            Logger::Info(L"[撤销计时] 绑定=" + elapsedMs(t0, tBind) + L"ms 枚举=" + elapsedMs(tBind, tEnum) +
+                         L"ms 扫 " + std::to_wstring(enumCount) + L" 项 未命中 扫描=" +
+                         elapsedMs(tEnum, tScan) + L"ms 总=" + elapsedMs(t0, tScan) + L"ms");
         }
 
         operation->Release();

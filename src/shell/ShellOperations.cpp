@@ -16,12 +16,44 @@
 
 #include <wil/com.h>
 
+#include <set>
+#include <string>
 #include <vector>
+#include <chrono>
 
+#include "core/Logger.h"   // 删除 / 撤销分段计时诊断日志
 #include "core/PathUtil.h"   // MakeLongPath：包内解压路径可能超过 260
 
 namespace
 {
+
+// ----------------------------------------------------------------------------
+// 取路径所属卷的去重键：盘符路径取 "X:\"；UNC 路径取 "\\server\share"；
+// 其余兜底整条路径。同一卷的多个文件归到同一个键，避免重复查回收站。
+// ----------------------------------------------------------------------------
+std::wstring VolumeKeyOf(const std::wstring& path)
+{
+    if (path.size() >= 3 && path[1] == L':' &&
+        (path[2] == L'\\' || path[2] == L'/'))
+    {
+        return path.substr(0, 3);
+    }
+
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')
+    {
+        const size_t serverSep = path.find(L'\\', 2);
+        if (serverSep != std::wstring::npos)
+        {
+            const size_t shareSep = path.find(L'\\', serverSep + 1);
+            if (shareSep != std::wstring::npos)
+            {
+                return path.substr(0, shareSep);
+            }
+        }
+    }
+
+    return path;
+}
 
 // ----------------------------------------------------------------------------
 // 取路径的父目录
@@ -384,23 +416,38 @@ bool SupportsRecycleBin(const std::wstring& path)
     return SUCCEEDED(::SHQueryRecycleBinW(path.c_str(), &info));
 }
 
+bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths)
+{
+    // 先按卷键去重，同一卷只问一次；只要有一个卷不支持回收站就算不支持。
+    std::set<std::wstring> volumes;
+    for (const std::wstring& path : paths)
+    {
+        volumes.insert(VolumeKeyOf(path));
+    }
+
+    for (const std::wstring& volume : volumes)
+    {
+        if (!SupportsRecycleBin(volume))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
 {
+    const auto t0 = std::chrono::steady_clock::now();
     wil::com_ptr<IFileOperation> operation;
 
     // FOF_ALLOWUNDO        ：能撤销（删除进回收站，而不是直接抹掉）
     // FOF_NOCONFIRMATION   ：不弹"确实要删除吗"，和资源管理器一致。
-    // 但若有路径落在不支持回收站的卷（如网络盘），删除后不可恢复，
+    // 若有路径落在不支持回收站的卷（如网络盘），删除后不可恢复，
     // 这时去掉 NOCONFIRMATION，放开系统确认框让用户明确确认一次。
-    bool needConfirm = false;
-    for (const std::wstring& path : paths)
-    {
-        if (!SupportsRecycleBin(path))
-        {
-            needConfirm = true;
-            break;
-        }
-    }
+    // 按卷去重判断：同一卷只查一次，不逐项重复问。
+    const bool needConfirm = HasUnsupportedRecycleBinVolume(paths);
+    const auto tVolume = std::chrono::steady_clock::now();
 
     const UINT flags = FOF_ALLOWUNDO | (needConfirm ? 0u : FOF_NOCONFIRMATION);
     HRESULT hr = CreateFileOperation(operation, flags, owner);
@@ -408,6 +455,7 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArray(paths, items.put());
@@ -415,6 +463,7 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->DeleteItems(items.get());
     if (FAILED(hr))
@@ -422,7 +471,19 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
         return hr;
     }
 
-    return operation->PerformOperations();
+    hr = operation->PerformOperations();
+    const auto tDone = std::chrono::steady_clock::now();
+
+    auto elapsedMs = [](const std::chrono::steady_clock::time_point& a,
+                         const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+    Logger::Info(L"[删除计时] " + std::to_wstring(paths.size()) + L" 项 卷判断=" + elapsedMs(t0, tVolume) +
+                 L"ms 建操作=" + elapsedMs(tVolume, tCreate) + L"ms 打包项=" + elapsedMs(tCreate, tArray) +
+                 L"ms Perform=" + elapsedMs(tArray, tDone) + L"ms 总=" + elapsedMs(t0, tDone) + L"ms");
+
+    return hr;
 }
 
 // ============================================================================
