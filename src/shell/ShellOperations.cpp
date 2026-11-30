@@ -56,6 +56,93 @@ std::wstring VolumeKeyOf(const std::wstring& path)
 }
 
 // ----------------------------------------------------------------------------
+// 取路径所属卷的规范根目录：盘符路径返回 "X:\"；UNC 路径返回 "\\server\share\"；
+// 解析不出来返回空串。供 GetDriveTypeW / GetFileAttributesW 等按卷 API 使用。
+// ----------------------------------------------------------------------------
+std::wstring VolumeRootOf(const std::wstring& path)
+{
+    if (path.size() >= 3 && path[1] == L':' &&
+        (path[2] == L'\\' || path[2] == L'/'))
+    {
+        return path.substr(0, 3);
+    }
+
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')
+    {
+        const size_t serverSep = path.find(L'\\', 2);
+        if (serverSep != std::wstring::npos)
+        {
+            const size_t shareSep = path.find(L'\\', serverSep + 1);
+            if (shareSep != std::wstring::npos)
+            {
+                std::wstring root = path.substr(0, shareSep);
+                root.push_back(L'\\');
+                return root;
+            }
+        }
+    }
+
+    return L"";
+}
+
+// 读注册表 DWORD；键或值不存在、类型不符时返回默认值。只读本地配置，不遍历回收站。
+DWORD ReadRegDword(HKEY root, const std::wstring& subKey, const wchar_t* valueName, DWORD def)
+{
+    HKEY hkey = nullptr;
+    if (::RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, &hkey) != ERROR_SUCCESS)
+    {
+        return def;
+    }
+
+    DWORD type = 0;
+    DWORD data = 0;
+    DWORD size = sizeof(data);
+    const LONG rc = ::RegQueryValueExW(hkey, valueName, nullptr, &type,
+                                       reinterpret_cast<LPBYTE>(&data), &size);
+    ::RegCloseKey(hkey);
+
+    if (rc == ERROR_SUCCESS && type == REG_DWORD)
+    {
+        return data;
+    }
+    return def;
+}
+
+// 全局策略是否禁用回收站（NoRecycleFiles=1 时删除不进回收站）。HKLM 机器策略、HKCU 用户策略都查。
+bool GlobalRecycleDisabled()
+{
+    const std::wstring subKey =
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+    return ReadRegDword(HKEY_LOCAL_MACHINE, subKey, L"NoRecycleFiles", 0) == 1 ||
+           ReadRegDword(HKEY_CURRENT_USER,  subKey, L"NoRecycleFiles", 0) == 1;
+}
+
+// 该卷是否被单独设为「不移动到回收站」（BitBucket\Volume\{卷GUID}\NukeOnDelete=1）。
+// 取不到卷名或未配置时按未禁用处理；网络盘在类型判断那一步已被排除，不会走到这里。
+bool VolumeNukeOnDelete(const std::wstring& root)
+{
+    wchar_t volumeName[MAX_PATH] = {0};
+    if (!::GetVolumeNameForVolumeMountPointW(root.c_str(), volumeName, MAX_PATH))
+    {
+        return false;
+    }
+
+    // volumeName 形如 "\\?\Volume{7a084900-....}\"，提取中间的 {GUID}
+    const std::wstring vn(volumeName);
+    const size_t lb = vn.find(L'{');
+    const size_t rb = vn.find(L'}');
+    if (lb == std::wstring::npos || rb == std::wstring::npos || rb < lb)
+    {
+        return false;
+    }
+    const std::wstring guid = vn.substr(lb, rb - lb + 1);
+
+    const std::wstring subKey =
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + guid;
+    return ReadRegDword(HKEY_CURRENT_USER, subKey, L"NukeOnDelete", 0) == 1;
+}
+
+// ----------------------------------------------------------------------------
 // 取路径的父目录
 // 例：C:\a\b  →  C:\a
 //     C:\a    →  C:\
@@ -406,14 +493,55 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
 // 删除（进回收站）
 // ============================================================================
 
-// 判断路径所在卷是否提供回收站。
-// 本地 NTFS / 可移动盘有回收站；网络共享（SMB/NAS 映射盘等）不提供，
-// 删了无法从回收站捡回。SHQueryRecycleBinW 对不支持回收站的卷返回失败，据此判定。
+// 判断路径所在卷是否提供回收站（删除后能否从回收站捡回）。
+//
+// 以前用 SHQueryRecycleBinW 的成功/失败来判断，但那个 API 的本职是统计回收站
+// 大小和项数，内部要遍历整个回收站；回收站条目多时单次查询就要几秒甚至上百秒，
+// 在界面主线程直接卡住。这里改成只看静态特征，全部是本地卷信息 / 注册表读取，
+// 不遍历回收站：
+//   1) 卷类型必须是本地固定硬盘（DRIVE_FIXED）；网络盘、光盘、RAM 盘、
+//      可移动盘（U 盘/SD 卡）、未知类型一律保守判为不支持；
+//   2) 卷根下存在回收站目录 $Recycle.Bin（隐藏/系统属性不影响属性读取）；
+//   3) 全局策略没有禁用回收站（NoRecycleFiles）；
+//   4) 该卷没有被单独设为「不移动到回收站」（NukeOnDelete）。
+// 任一条件不满足即判不支持：删之前放开系统确认框、不记撤销，避免出现
+// 「界面提示能撤销、实际已被永久删除」的误导。
 bool SupportsRecycleBin(const std::wstring& path)
 {
-    SHQUERYRBINFO info{};
-    info.cbSize = sizeof(info);
-    return SUCCEEDED(::SHQueryRecycleBinW(path.c_str(), &info));
+    const std::wstring root = VolumeRootOf(path);
+    if (root.empty())
+    {
+        return false;
+    }
+
+    // 1) 卷类型：只认本地固定硬盘
+    const UINT driveType = ::GetDriveTypeW(root.c_str());
+    if (driveType != DRIVE_FIXED)
+    {
+        return false;
+    }
+
+    // 2) 卷根存在回收站目录
+    const std::wstring binPath = root + L"$Recycle.Bin";
+    const DWORD attr = ::GetFileAttributesW(binPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0)
+    {
+        return false;
+    }
+
+    // 3) 全局策略禁用回收站
+    if (GlobalRecycleDisabled())
+    {
+        return false;
+    }
+
+    // 4) 该卷被单独设为不进回收站
+    if (VolumeNukeOnDelete(root))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths)

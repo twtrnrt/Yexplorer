@@ -50,7 +50,7 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner);
 bool SupportsRecycleBin(const std::wstring& path);
 
 // 这批路径里是否存在落在「不支持回收站」卷上的项。
-// 按盘符 / UNC 卷去重，每个卷只查一次，避免同卷逐项重复调用 SHQueryRecycleBinW。
+// 按盘符 / UNC 卷去重，每个卷只判断一次，避免同卷重复读取卷特征与注册表。
 bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths);
 
 // 永久删除若干项（不进回收站，没法撤销）。
