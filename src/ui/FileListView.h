@@ -238,9 +238,6 @@ public:
     // 局部删掉一项（删文件之后用，不用重新扫整个目录）
     bool RemoveItemByPath(const std::wstring& fullPath);
 
-    // 局部插入一项（新建文件夹之后用），按当前排序规则放好位置并选中它
-    void InsertEntry(const shell::ShellEntry& entry);
-
     // 开始原地改名（F2）
     void BeginRenameSelected();
 

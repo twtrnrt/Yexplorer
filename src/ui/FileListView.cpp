@@ -1893,41 +1893,6 @@ bool FileListView::RemoveItemByPath(const std::wstring& fullPath)
     return false;
 }
 
-void FileListView::InsertEntry(const shell::ShellEntry& entry)
-{
-    if (m_result == nullptr || m_hWnd == nullptr)
-    {
-        return;
-    }
-
-    auto& entries = m_result->entries;
-
-    // 按当前排序规则找插入位置
-    size_t position = entries.size();
-    if (m_comparator)
-    {
-        for (size_t i = 0; i < entries.size(); ++i)
-        {
-            if (m_comparator(entry, entries[i]))
-            {
-                position = i;
-                break;
-            }
-        }
-    }
-
-    entries.insert(entries.begin() + static_cast<ptrdiff_t>(position), entry);
-
-    ListView_SetItemCountEx(m_hWnd, static_cast<int>(entries.size()),
-                            LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
-
-    // 选中新建出来的这一项，并滚到能看见的位置（和资源管理器新建文件夹后的行为一致）
-    ListView_SetItemState(m_hWnd, static_cast<int>(position), LVIS_SELECTED | LVIS_FOCUSED,
-                          LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_EnsureVisible(m_hWnd, static_cast<int>(position), FALSE);
-    ::InvalidateRect(m_hWnd, nullptr, FALSE);
-}
-
 // ============================================================================
 // 原地改名（F2）
 // ============================================================================
