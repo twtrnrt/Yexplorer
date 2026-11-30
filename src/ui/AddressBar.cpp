@@ -885,31 +885,38 @@ void AddressBar::BeginEditingImpl()
     // 重新进编辑框时清掉上一次的失败红字：现在看的是待编辑内容，不该继承旧错误态
     m_editError = false;
 
+    // 上次收起留下的旧编辑框直接销毁、下次重建，不复用隐藏窗口。
+    // 复用隐藏 EDIT 时，插入符在隐藏阶段被销毁，再次显示后即便焦点切回来，
+    // 旧框内部状态残留也不会把竖线重建出来（实测第二次进框在、字在、无光标）；
+    // 每次新建一个干净 EDIT，插入符走新建流程建立，和第一次进入一致。
+    if (m_hEdit != nullptr)
+    {
+        ::DestroyWindow(m_hEdit);
+        m_hEdit = nullptr;
+    }
+
+    m_hEdit = ::CreateWindowExW(
+        0,
+        L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
+        0, 0, 0, 0,
+        m_hWnd,
+        nullptr,
+        reinterpret_cast<HINSTANCE>(::GetWindowLongPtrW(m_hWnd, GWLP_HINSTANCE)),
+        nullptr);
+
     if (m_hEdit == nullptr)
     {
-        m_hEdit = ::CreateWindowExW(
-            0,
-            L"EDIT", L"",
-            WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
-            0, 0, 0, 0,
-            m_hWnd,
-            nullptr,
-            reinterpret_cast<HINSTANCE>(::GetWindowLongPtrW(m_hWnd, GWLP_HINSTANCE)),
-            nullptr);
-
-        if (m_hEdit == nullptr)
-        {
-            return;
-        }
-
-        if (m_hFont != nullptr)
-        {
-            ::SendMessageW(m_hEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_hFont), TRUE);
-        }
-
-        ::SetWindowSubclass(m_hEdit, &AddressBar::EditSubclassProc, 1,
-                            reinterpret_cast<DWORD_PTR>(this));
+        return;
     }
+
+    if (m_hFont != nullptr)
+    {
+        ::SendMessageW(m_hEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_hFont), TRUE);
+    }
+
+    ::SetWindowSubclass(m_hEdit, &AddressBar::EditSubclassProc, 1,
+                        reinterpret_cast<DWORD_PTR>(this));
 
     // 编辑框高度按一行文字算、垂直居中（见 ComputeEditGeometry 的说明），
     // 不再铺满整个地址栏高度。
@@ -924,14 +931,7 @@ void AddressBar::BeginEditingImpl()
 
     m_editing = true;
     ::SetWindowTextW(m_hEdit, m_path.c_str());
-
-    // 复用上次隐藏过的编辑框时，先把焦点让到父窗口、再切回编辑框：强制它走一遍
-    // WM_SETFOCUS 重建插入符。隐藏时插入符已随窗口销毁，要是焦点没真正离开过，
-    // 再次显示不会重发 WM_SETFOCUS，就会出现"框在、字在、竖线不显示"。
-    ::SetFocus(m_hWnd);
     ::SetFocus(m_hEdit);
-    ::ShowCaret(m_hEdit);
-
     ::SendMessageW(m_hEdit, EM_SETSEL, 0, -1);
 }
 
