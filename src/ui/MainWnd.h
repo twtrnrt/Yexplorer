@@ -428,7 +428,8 @@ private:
     //                收尾直接摘记录、不压重做栈；部分不存在则跳过缺失项、照常执行存在项。
     HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner,
                               long long* outRecycleCount, bool* outAllMissing);
-    HRESULT ExecuteRedoRecord(const UndoRecord& record, HWND owner);
+    // outAllMissing：重做时记录里要动的源路径已全部不存在 → true，收尾直接摘记录、不压回撤销栈。
+    HRESULT ExecuteRedoRecord(const UndoRecord& record, HWND owner, bool* outAllMissing);
 
     // 批量改名记录的撤销/恢复：两段式把一批文件改成另一批名字，返回失败项数
     int RenameManyTwoStage(const std::vector<std::wstring>& fromPaths,

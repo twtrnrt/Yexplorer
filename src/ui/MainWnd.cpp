@@ -1893,13 +1893,22 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         {
             if (SUCCEEDED(hr))
             {
-                UndoRecord record = job->record;
-                // 压回撤销栈前清掉进行中标记和作业号，避免被误置灰
-                record.pending = false;
-                record.jobId  = 0;
-                m_undo.RemoveRedoByJobId(job->id);
-                m_undo.PushUndoOnly(record);
-                Logger::Info(L"重做完成");
+                if (job->allSourceMissing)
+                {
+                    // 要动的源项已全部不在：重做目的已达到，直接摘掉这步记录，不压回撤销栈。
+                    m_undo.RemoveRedoByJobId(job->id);
+                    Logger::Info(L"重做：目标项已全部不存在，视为完成，摘除该步记录");
+                }
+                else
+                {
+                    UndoRecord record = job->record;
+                    // 压回撤销栈前清掉进行中标记和作业号，避免被误置灰
+                    record.pending = false;
+                    record.jobId  = 0;
+                    m_undo.RemoveRedoByJobId(job->id);
+                    m_undo.PushUndoOnly(record);
+                    Logger::Info(L"重做完成");
+                }
             }
             else
             {
@@ -5717,12 +5726,55 @@ void MainWindow::ShowStatusHint(const std::wstring& text)
 
 
 // 判断一条路径在磁盘上是否还在（文件、文件夹都算存在）；找不到返回 false。
-// 撤销前用它筛掉已经消失的源项：这些项等于"撤销目的已经达到"，不必再动。
 static bool UndoSourceExists(const std::wstring& path)
 {
     if (path.empty()) return false;
     const DWORD attr = ::GetFileAttributesW(path.c_str());
     return attr != INVALID_FILE_ATTRIBUTES;
+}
+
+// 从一批路径里筛出磁盘上仍存在的；缺失的逐条写日志。返回存在项（保持原顺序）。
+// missingLog：缺失条目的日志前缀（末尾不带路径，函数自动拼上路径）。
+static std::vector<std::wstring> FilterExistingPaths(
+    const std::vector<std::wstring>& paths, const std::wstring& missingLog)
+{
+    std::vector<std::wstring> alive;
+    for (const std::wstring& p : paths)
+    {
+        if (UndoSourceExists(p))
+        {
+            alive.push_back(p);
+        }
+        else
+        {
+            Logger::Info(missingLog + p);
+        }
+    }
+    return alive;
+}
+
+// 配对过滤：source 仍存在的保留对应 (source, paired)；source 缺失的跳过写日志。
+// 用于移动 / 改名这类"源路径 + 配对目标"平行的撤销 / 重做分支。
+static void FilterExistingPairs(
+    const std::vector<std::wstring>& sources,
+    const std::vector<std::wstring>& paired,
+    std::vector<std::wstring>& aliveSources,
+    std::vector<std::wstring>& alivePaired,
+    const std::wstring& missingLog)
+{
+    const size_t count = std::min(sources.size(), paired.size());
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (UndoSourceExists(sources[i]))
+        {
+            aliveSources.push_back(sources[i]);
+            alivePaired.push_back(paired[i]);
+        }
+        else
+        {
+            Logger::Info(missingLog + sources[i]);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5752,18 +5804,8 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
     {
         // 先筛掉已经不存在的副本：它们当初是"多出来的项"，现在已经没了，
         // 等于这步撤销的目的已经达到，不必再删；仍在的项整批删进回收站。
-        std::vector<std::wstring> targets;
-        for (const std::wstring& p : record.afterPaths)
-        {
-            if (UndoSourceExists(p))
-            {
-                targets.push_back(p);
-            }
-            else
-            {
-                Logger::Info(L"撤销：副本已不存在，跳过：" + p);
-            }
-        }
+        std::vector<std::wstring> targets =
+            FilterExistingPaths(record.afterPaths, L"撤销：副本已不存在，跳过：");
         if (outAllMissing != nullptr)
         {
             *outAllMissing = targets.empty();
@@ -5779,19 +5821,17 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
     {
         // 从目标目录搬回原目录：目标 = 各 beforePaths 的父目录，按目标分组批量。
         // 源（afterPaths）已经不在的配对跳过：搬不回去，等于这步撤销的目的已达到。
-        std::vector<std::wstring> sources;
-        std::vector<std::wstring> targets;
+        std::vector<std::wstring> pairedTargets;
         const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
         for (size_t i = 0; i < count; ++i)
         {
-            if (!UndoSourceExists(record.afterPaths[i]))
-            {
-                Logger::Info(L"撤销：移动源已不存在，跳过：" + record.afterPaths[i]);
-                continue;
-            }
-            sources.push_back(record.afterPaths[i]);
-            targets.push_back(NavigationHistory::ParentPath(record.beforePaths[i]));
+            pairedTargets.push_back(NavigationHistory::ParentPath(record.beforePaths[i]));
         }
+
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        FilterExistingPairs(record.afterPaths, pairedTargets, sources, targets,
+                            L"撤销：移动源已不存在，跳过：");
 
         if (outAllMissing != nullptr)
         {
@@ -5825,19 +5865,14 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
             break;
         }
 
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        bool anyExecuted = false;
-        for (size_t i = 0; i < count; ++i)
+        std::vector<std::wstring> aliveAfter;
+        std::vector<std::wstring> aliveBefore;
+        FilterExistingPairs(record.afterPaths, record.beforePaths, aliveAfter, aliveBefore,
+                            L"撤销：重命名源已不存在，跳过：");
+        for (size_t i = 0; i < aliveAfter.size(); ++i)
         {
-            // 源（afterPaths）已经不在的项跳过：改不回去，等于这步撤销的目的已达到。
-            if (!UndoSourceExists(record.afterPaths[i]))
-            {
-                Logger::Info(L"撤销：重命名源已不存在，跳过：" + record.afterPaths[i]);
-                continue;
-            }
-            anyExecuted = true;
-            HRESULT hr = shellops::RenameItem(record.afterPaths[i],
-                                              FileNameOf(record.beforePaths[i]), owner);
+            HRESULT hr = shellops::RenameItem(aliveAfter[i],
+                                              FileNameOf(aliveBefore[i]), owner);
             if (FAILED(hr))
             {
                 lastHr = hr;
@@ -5845,7 +5880,7 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
         }
         if (outAllMissing != nullptr)
         {
-            *outAllMissing = !anyExecuted;
+            *outAllMissing = aliveAfter.empty();
         }
         break;
     }
@@ -5862,9 +5897,15 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner,
 }
 
 // 后台线程里执行一条重做记录，口径和撤销对称。
-HRESULT MainWindow::ExecuteRedoRecord(const UndoRecord& record, HWND owner)
+HRESULT MainWindow::ExecuteRedoRecord(const UndoRecord& record, HWND owner, bool* outAllMissing)
 {
     HRESULT lastHr = S_OK;
+
+    // 默认存在可执行项；只有下面各分支筛完一个都不剩时，才置 true
+    if (outAllMissing != nullptr)
+    {
+        *outAllMissing = false;
+    }
 
     switch (record.kind)
     {
@@ -5882,29 +5923,44 @@ HRESULT MainWindow::ExecuteRedoRecord(const UndoRecord& record, HWND owner)
             break;
         }
 
-        const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
-        for (size_t i = 0; i < count; ++i)
+        // 重做源 = beforePaths；源缺失的项跳过，改不回去等于这步重做的目的已达到。
+        std::vector<std::wstring> aliveBefore;
+        std::vector<std::wstring> aliveAfter;
+        FilterExistingPairs(record.beforePaths, record.afterPaths, aliveBefore, aliveAfter,
+                            L"重做：重命名源已不存在，跳过：");
+        for (size_t i = 0; i < aliveBefore.size(); ++i)
         {
-            HRESULT hr = shellops::RenameItem(record.beforePaths[i],
-                                              FileNameOf(record.afterPaths[i]), owner);
+            HRESULT hr = shellops::RenameItem(aliveBefore[i],
+                                              FileNameOf(aliveAfter[i]), owner);
             if (FAILED(hr))
             {
                 lastHr = hr;
             }
+        }
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = aliveBefore.empty();
         }
         break;
     }
 
     case UndoKind::Move:
     {
-        // 再搬到 afterPaths 所在目录：按目标目录分组批量
-        std::vector<std::wstring> sources;
-        std::vector<std::wstring> targets;
+        // 再搬到 afterPaths 所在目录：按目标目录分组批量；重做源 = beforePaths。
+        std::vector<std::wstring> pairedTargets;
         const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
         for (size_t i = 0; i < count; ++i)
         {
-            sources.push_back(record.beforePaths[i]);
-            targets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+            pairedTargets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+        }
+
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        FilterExistingPairs(record.beforePaths, pairedTargets, sources, targets,
+                            L"重做：移动源已不存在，跳过：");
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = sources.empty();
         }
 
         const auto groups = GroupByTargetDirectory(sources, targets);
@@ -5921,14 +5977,21 @@ HRESULT MainWindow::ExecuteRedoRecord(const UndoRecord& record, HWND owner)
 
     case UndoKind::Copy:
     {
-        // 再复制到 afterPaths 所在目录：按目标目录分组批量
-        std::vector<std::wstring> sources;
-        std::vector<std::wstring> targets;
+        // 再复制到 afterPaths 所在目录：按目标目录分组批量；重做源 = beforePaths。
+        std::vector<std::wstring> pairedTargets;
         const size_t count = std::min(record.afterPaths.size(), record.beforePaths.size());
         for (size_t i = 0; i < count; ++i)
         {
-            sources.push_back(record.beforePaths[i]);
-            targets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+            pairedTargets.push_back(NavigationHistory::ParentPath(record.afterPaths[i]));
+        }
+
+        std::vector<std::wstring> sources;
+        std::vector<std::wstring> targets;
+        FilterExistingPairs(record.beforePaths, pairedTargets, sources, targets,
+                            L"重做：复制源已不存在，跳过：");
+        if (outAllMissing != nullptr)
+        {
+            *outAllMissing = sources.empty();
         }
 
         const auto groups = GroupByTargetDirectory(sources, targets);
@@ -6070,9 +6133,9 @@ void MainWindow::PerformRedo(bool fromKeyboard)
     job->record    = record;
 
     HWND owner = m_hWnd;
-    StartFileOperation(job, [this, record, owner]() -> HRESULT
+    StartFileOperation(job, [this, job, record, owner]() -> HRESULT
     {
-        return ExecuteRedoRecord(record, owner);
+        return ExecuteRedoRecord(record, owner, &job->allSourceMissing);
     });
 }
 
