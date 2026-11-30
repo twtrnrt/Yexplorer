@@ -1827,7 +1827,21 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     {
         if (job->direction == FileOperationJob::JobDirection::Undo)
         {
-            if (SUCCEEDED(hr))
+            // 需求八：跳转分支（去回收站撤销）——不跑自动还原，无论后台计数成功与否，
+            // 收尾都消耗当前步：摘掉撤销栈这条记录、清空重做栈；按计数翻分支，计数失败保守停留 B。
+            if (job->recycleJump)
+            {
+                m_undo.RemoveUndoByJobId(job->id);
+                m_undo.ClearRedo();
+
+                if (job->recycleCount >= 0)
+                {
+                    m_recycleCount = job->recycleCount;
+                    m_recycleBranch = (m_recycleCount >= kRecycleItemThreshold) ? 1 : 0;
+                }
+                Logger::Info(L"去回收站撤销：已打开系统回收站，当前步已消耗");
+            }
+            else if (SUCCEEDED(hr))
             {
                 UndoRecord record = job->record;
                 // 移到对侧栈前清掉进行中标记和作业号，否则会被当成还在跑而误置灰
@@ -1843,6 +1857,13 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 else
                 {
                     m_undo.PushRedo(record);
+                }
+
+                // 自动撤销遍历带回的回收站条目数：更新状态并按阈值翻分支
+                if (job->recycleCount >= 0)
+                {
+                    m_recycleCount = job->recycleCount;
+                    m_recycleBranch = (m_recycleCount >= kRecycleItemThreshold) ? 1 : 0;
                 }
                 Logger::Info(L"撤销完成");
             }
@@ -5391,11 +5412,59 @@ static PROPERTYKEY RecycleDeletedFromKey()
     return key;
 }
 
-static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& originalPaths, HWND owner)
+// 只数回收站全部条目数，不读还原属性、不做匹配；失败返回 -1。
+// 供需求八判断条目是否超阈值：跳转分支后台纯计数用，比自动还原轻。
+static long long CountRecycleBinItems()
+{
+    IShellItem* binItem = nullptr;
+    HRESULT hr = ::SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr,
+                                        IID_IShellItem, reinterpret_cast<void**>(&binItem));
+    if (FAILED(hr) || binItem == nullptr)
+    {
+        return -1;
+    }
+
+    IShellFolder* binFolder = nullptr;
+    hr = binItem->BindToHandler(nullptr, BHID_SFObject, IID_IShellFolder,
+                                reinterpret_cast<void**>(&binFolder));
+    binItem->Release();
+    if (FAILED(hr) || binFolder == nullptr)
+    {
+        return -1;
+    }
+
+    IEnumIDList* idList = nullptr;
+    hr = binFolder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &idList);
+    if (FAILED(hr) || idList == nullptr)
+    {
+        binFolder->Release();
+        return -1;
+    }
+
+    long long count = 0;
+    LPITEMIDLIST child = nullptr;
+    while (idList->Next(1, &child, nullptr) == S_OK)
+    {
+        ++count;
+        ::CoTaskMemFree(child);
+    }
+    idList->Release();
+    binFolder->Release();
+    return count;
+}
+
+static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& originalPaths,
+                                             HWND owner, long long* outEnumCount)
 {
     if (originalPaths.empty())
     {
         return E_INVALIDARG;
+    }
+
+    // 没数到时保持 -1；下面枚举成功后再回填真实条目数
+    if (outEnumCount != nullptr)
+    {
+        *outEnumCount = -1;
     }
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -5525,6 +5594,12 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
                          elapsedMs(tEnum, tScan) + L"ms 总=" + elapsedMs(t0, tScan) + L"ms");
         }
 
+        // 回填本次遍历数到的全部条目数（还原前口径），供阈值判断
+        if (outEnumCount != nullptr)
+        {
+            *outEnumCount = enumCount;
+        }
+
         operation->Release();
     }
 
@@ -5634,9 +5709,15 @@ void MainWindow::ShowStatusHint(const std::wstring& text)
 // 后台线程里执行一条撤销记录（不碰界面控件，只调 Shell / 文件 API）。
 // 移动按目标目录分组批量；删除整批；批量改名走两段式。返回整批成败。
 // ---------------------------------------------------------------------------
-HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner)
+HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner, long long* outRecycleCount)
 {
     HRESULT lastHr = S_OK;
+
+    // 非删除撤销没有回收站条目数，先置 -1；删除分支遍历成功后回填
+    if (outRecycleCount != nullptr)
+    {
+        *outRecycleCount = -1;
+    }
 
     switch (record.kind)
     {
@@ -5704,7 +5785,7 @@ HRESULT MainWindow::ExecuteUndoRecord(const UndoRecord& record, HWND owner)
     }
 
     case UndoKind::Delete:
-        lastHr = RestoreDeletedFromRecycleBin(record.beforePaths, owner);
+        lastHr = RestoreDeletedFromRecycleBin(record.beforePaths, owner, outRecycleCount);
         break;
 
     default:
@@ -5847,10 +5928,36 @@ void MainWindow::PerformUndo(bool fromKeyboard)
     job->record    = record;
 
     HWND owner = m_hWnd;
-    StartFileOperation(job, [this, record, owner]() -> HRESULT
+
+    // 需求八：删除撤销处于跳转分支（A=1）时，不跑自动还原——后台纯枚举计数后打开
+    // 系统回收站窗口，当前步在作业收尾时消耗；其余类型 / 自动撤销分支照旧走 ExecuteUndoRecord。
+    const bool jumpToBin = (record.kind == UndoKind::Delete) && (m_recycleBranch == 1);
+    job->recycleJump = jumpToBin;
+
+    if (jumpToBin)
     {
-        return ExecuteUndoRecord(record, owner);
-    });
+        StartFileOperation(job, [job, owner]() -> HRESULT
+        {
+            // 后台纯枚举回收站条目数；失败保持 -1，收尾时保守停留跳转分支
+            job->recycleCount = CountRecycleBinItems();
+
+            // 打开系统资源管理器的回收站窗口，由用户手动还原
+            HINSTANCE opened = ::ShellExecuteW(nullptr, L"open", L"explorer.exe",
+                                               L"shell:RecycleBinFolder", nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(opened) <= 32)
+            {
+                Logger::Warn(L"打开系统回收站失败：" + std::to_wstring(static_cast<int>(reinterpret_cast<INT_PTR>(opened))));
+            }
+            return S_OK;
+        });
+    }
+    else
+    {
+        StartFileOperation(job, [this, job, record, owner]() -> HRESULT
+        {
+            return ExecuteUndoRecord(record, owner, &job->recycleCount);
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

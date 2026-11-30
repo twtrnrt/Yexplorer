@@ -393,6 +393,19 @@ private:
 
     core::UndoStack m_undo;
 
+    // ----------------------------------------------------------------
+    // 需求八：回收站条目超阈值时，「撤销 删除」改为跳转系统回收站手动还原。
+    //
+    // m_recycleCount：最近一次数到的回收站全部条目数；-1 = 还没数过（未知）。
+    // m_recycleBranch：0 = 撤销删除（程序自动还原）；1 = 去回收站撤销（跳转系统回收站）。
+    //   初始 1：数量未知时保守先走跳转——跳转只打开系统回收站窗口，不删不改、代价低。
+    // 阈值：≥2000 走跳转分支，<2000 走自动还原；正好 2000 算超阈值。
+    // 存储层级跟 m_undo 一致：同一窗口的多个标签共享一份，独立窗口各自一份。
+    // ----------------------------------------------------------------
+    long long m_recycleCount = -1;
+    int       m_recycleBranch = 1;
+    static constexpr long long kRecycleItemThreshold = 2000;
+
     void PushUndoRecord(const UndoRecord& record);   // 操作成功后压栈（同时清空重做栈）
 
     // 后台作业撤销占位：发起时先占一条"进行中"记录；成功回填路径并解除 pending；失败 / 取消摘掉。
@@ -410,7 +423,8 @@ private:
 
     // 后台线程里执行一条撤销 / 重做记录（不碰界面控件，只调 Shell / 文件 API）。
     // 返回 S_OK 表示整批成功；失败码表示整批失败 / 取消，调用方据此决定压不压回栈。
-    HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner);
+    // outRecycleCount：仅删除撤销回填本次遍历数到的回收站条目数，其余类型置 -1。
+    HRESULT ExecuteUndoRecord(const UndoRecord& record, HWND owner, long long* outRecycleCount);
     HRESULT ExecuteRedoRecord(const UndoRecord& record, HWND owner);
 
     // 批量改名记录的撤销/恢复：两段式把一批文件改成另一批名字，返回失败项数
@@ -942,6 +956,12 @@ private:
 
         // 撤销 / 重做作业带回栈用的整条记录（正向作业留空）
         UndoRecord                                   record;
+
+        // 需求八：回收站条目超阈值时，撤销删除改为跳转系统回收站手动还原。
+        // recycleCount：本次撤销遍历顺带数到的回收站全部条目数；-1 = 没数到（未知）。
+        // recycleJump：本次撤销是不是「去回收站撤销」跳转分支（不跑自动还原）。
+        long long                                    recycleCount = -1;
+        bool                                         recycleJump   = false;
 
         std::thread                                  thread;
         std::atomic<bool>                            running{ true };
