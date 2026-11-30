@@ -6660,39 +6660,12 @@ void MainWindow::DoNewItem(size_t index)
         PushUndoRecord(record);
     }
 
-    // ---- 局部插入一行（不重扫整个目录）----
-    std::wstring name = created;
-    const size_t slash = name.find_last_of(L"\\/");
-    if (slash != std::wstring::npos)
-    {
-        name = name.substr(slash + 1);
-    }
-
-    shell::ShellEntry entry;
-    entry.name     = name;
-    entry.fullPath = created;
-    entry.isFolder = (items[index].kind == shell::ShellNewKind::Folder);
-    entry.canEnter = entry.isFolder;    // 文件夹才能双击进去；新建的文件/快捷方式不行
-
-    WIN32_FILE_ATTRIBUTE_DATA attributeData = {};
-    if (::GetFileAttributesExW(created.c_str(), GetFileExInfoStandard, &attributeData))
-    {
-        entry.modified = attributeData.ftLastWriteTime;
-        entry.size     = attributeData.nFileSizeLow;
-    }
-    else
-    {
-        ::GetSystemTimeAsFileTime(&entry.modified);
-        entry.size = 0;
-    }
-
-    m_fileListView.InsertEntry(entry);
-    UpdateTitle();
-    UpdateStatusBar();
-
-    // 选中并进入改名（名字是「新建 文本文档」，用户多半要改）
-    m_fileListView.SelectPaths({ created });
-    m_fileListView.BeginRenameSelected();
+    // 不做局部插入：局部插一条而不整表对齐，会让命中行号和快照下标错位一位
+    // （双击新项打开下一项，排在末尾则双击无反应）。改为全量重扫对齐，
+    // 重扫完成后按路径选中新项并进改名。
+    m_pendingSelection   = { created };
+    m_renameNewAfterEnum = true;
+    RefreshCurrentFolder();
 }
 
 // ============================================================================
@@ -8413,32 +8386,14 @@ void MainWindow::DoNewFolder()
             PushUndoRecord(record);
         }
 
-        // 不重扫整个目录：直接往列表里插一条，界面立刻更新
-        // 目录名是最后一段
-        std::wstring name = created;
-        size_t slash = name.find_last_of(L"\\/");
-        if (slash != std::wstring::npos)
-        {
-            name = name.substr(slash + 1);
-        }
+        // 不做局部插入：局部往快照里插一条而不整表对齐，会让控件命中行号和快照
+        // 下标错位一位（双击新项打开下一项，排在末尾则双击无反应）。改为和粘贴完成
+        // 一样全量重扫一次，控件与快照重新对齐；重扫完成后按路径选中新项并进改名。
+        m_pendingSelection    = { created };
+        m_renameNewAfterEnum  = true;
+        RefreshCurrentFolder();
 
-        shell::ShellEntry entry;
-        entry.name     = name;
-        entry.fullPath = created;
-        entry.isFolder = true;
-        entry.canEnter = true;    // 新建的是真文件夹，双击要能进去
-        entry.size     = 0;
-        ::GetSystemTimeAsFileTime(&entry.modified);
-
-        m_fileListView.InsertEntry(entry);
-        UpdateTitle();
-        UpdateStatusBar();
-
-        // 和「新建」子菜单一样：建完立刻选中并进入改名，用户不用再按 F2
-        m_fileListView.SelectPaths({ created });
-        m_fileListView.BeginRenameSelected();
-
-        Logger::Info(L"新建后局部插入 1 行（未重扫目录）：" + created);
+        Logger::Info(L"新建文件夹后触发重扫对齐：" + created);
     }
     else
     {
@@ -8840,6 +8795,9 @@ void MainWindow::OnEnumerationDone()
     std::unordered_set<std::wstring> pathSetBefore;
     bool                             selectNew = m_selectNewAfterEnum;
     m_selectNewAfterEnum = false;
+    // 新建场景：重扫对齐、选中新项后，接着自动进入改名
+    bool                             renameNew = m_renameNewAfterEnum;
+    m_renameNewAfterEnum = false;
 
     if (selectNew)
     {
@@ -8887,6 +8845,13 @@ void MainWindow::OnEnumerationDone()
         {
             m_fileListView.SelectPaths(addedPaths);
         }
+    }
+
+    // 新建场景：重扫对齐、新项已按路径选中后，自动进入改名（建完就起名）。
+    // 选中走的是 m_pendingSelection，不依赖上面的新旧路径差集，空目录也能选中新项。
+    if (renameNew)
+    {
+        m_fileListView.BeginRenameSelected();
     }
 
     // ------------------------------------------------------------
