@@ -627,6 +627,9 @@ void MainWindow::CreateChildControls()
     // 配置文件先读进来（固定区要靠它显示，窗口大小那些以后也用它）
     core::Settings::Instance().Load();
 
+    // 需求八：沿用上次关掉时记住的回收站撤销分支；配置里没记过默认 1（保守跳转）
+    m_recycleBranch = core::Settings::Instance().RecycleBranch();
+
     // ---------------- 1. 字体 ----------------
     NONCLIENTMETRICSW metrics = {};
     metrics.cbSize = sizeof(metrics);
@@ -1836,8 +1839,7 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 
                 if (job->recycleCount >= 0)
                 {
-                    m_recycleCount = job->recycleCount;
-                    m_recycleBranch = (m_recycleCount >= kRecycleItemThreshold) ? 1 : 0;
+                    m_recycleBranch = (job->recycleCount >= kRecycleItemThreshold) ? 1 : 0;
                 }
                 Logger::Info(L"去回收站撤销：已打开系统回收站，当前步已消耗");
             }
@@ -1859,11 +1861,10 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                     m_undo.PushRedo(record);
                 }
 
-                // 自动撤销遍历带回的回收站条目数：更新状态并按阈值翻分支
+                // 自动撤销遍历带回的回收站条目数：按阈值翻分支
                 if (job->recycleCount >= 0)
                 {
-                    m_recycleCount = job->recycleCount;
-                    m_recycleBranch = (m_recycleCount >= kRecycleItemThreshold) ? 1 : 0;
+                    m_recycleBranch = (job->recycleCount >= kRecycleItemThreshold) ? 1 : 0;
                 }
                 Logger::Info(L"撤销完成");
             }
@@ -7545,6 +7546,9 @@ void MainWindow::SaveWindowState()
     {
         settings.SetLastFolder(current);
     }
+
+    // ---- 需求八：记住当前回收站撤销分支（0 自动还原 / 1 跳转回收站） ----
+    settings.SetRecycleBranch(m_recycleBranch);
 
     if (!settings.Save())
     {

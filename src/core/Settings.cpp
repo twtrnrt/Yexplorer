@@ -313,6 +313,9 @@ bool Settings::Load()
         m_tabsEnabled = json.value("tabsEnabled", true);
         m_singleInstance = json.value("singleInstance", true);
 
+        // 需求八：回收站撤销分支；没记过默认 1（保守先走跳转）
+        m_recycleBranch = json.value("recycleBranch", 1);
+
         // 重启恢复的标签
         m_tabSession.clear();
         m_activeTabIndex = json.value("activeTab", 0);
@@ -644,6 +647,9 @@ bool Settings::Save()
     {
         json["singleInstance"] = false;
     }
+
+    // 需求八：回收站撤销分支直接落盘（0/1 都写，避免翻回默认值后旧文件残留 0）
+    json["recycleBranch"] = m_recycleBranch;
 
     if (!m_tabSession.empty())
     {

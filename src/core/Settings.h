@@ -243,6 +243,12 @@ public:
     bool SingleInstance() const { return m_singleInstance; }
     void SetSingleInstance(bool enabled) { m_singleInstance = enabled; }
 
+    // ---------------- 需求八：回收站撤销分支 ----------------
+    // 0 = 撤销删除（程序自动还原）；1 = 去回收站撤销（跳转系统回收站）。
+    // 记住上次关掉时的分支，重开直接沿用；配置里没记过默认 1（数量未知时保守先走跳转）。
+    int  RecycleBranch() const { return m_recycleBranch; }
+    void SetRecycleBranch(int branch) { m_recycleBranch = branch; }
+
     // ---------------- 重启恢复标签 ----------------
     const std::vector<TabSessionEntry>& TabSession() const { return m_tabSession; }
     void SetTabSession(const std::vector<TabSessionEntry>& entries) { m_tabSession = entries; }
@@ -332,6 +338,7 @@ private:
     bool          m_takeOverWinE = false;
     bool          m_tabsEnabled = true;
     bool          m_singleInstance = true;
+    int           m_recycleBranch = 1;   // 需求八：回收站撤销分支（0 自动还原 / 1 跳转回收站），默认 1
     std::vector<TabSessionEntry> m_tabSession;
     int           m_activeTabIndex = 0;
     bool          m_menuIcons      = false;   // 右键菜单是否显示图标（默认关）
