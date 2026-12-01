@@ -78,11 +78,14 @@ bool ContainsAny(const std::wstring& s, const std::wstring& chars)
 
 // 常见顶级域名（裸域名末段命中才算网址）。二级域名如 com.cn 末段是 cn，
 // 命中这里即可，不细分二级后缀。
+// 注意：这里不收同时是常见文件扩展名的后缀（如 ai/cc/pl），避免本地源码 / 文档
+// 被误判成网址抢走；com 虽是 DOS 可执行后缀，但现代 Windows 几乎不再产生 .com
+// 程序，而 .com 是主流网站后缀，故保留。
 const wchar_t* kTldWhitelist[] = {
     L"com", L"net", L"org", L"edu", L"gov", L"mil", L"int",
     L"cn", L"io", L"co", L"dev", L"app", L"xyz", L"info", L"biz",
-    L"cc", L"tv", L"me", L"us", L"uk", L"de", L"jp", L"kr", L"fr",
-    L"ru", L"au", L"ca", L"in", L"nl", L"se", L"it", L"pl", L"ai",
+    L"tv", L"me", L"us", L"uk", L"de", L"jp", L"kr", L"fr",
+    L"ru", L"au", L"ca", L"in", L"nl", L"se", L"it",
     L"top", L"vip", L"site", L"online", L"shop", L"club", L"wang"
 };
 

@@ -102,6 +102,11 @@ void TestNotDomain()
     ExpectCommand(L"照片.jpg", L"照片.jpg");
     ExpectCommand(L"notes.txt", L"notes.txt");
 
+    // 与源码 / 文档后缀撞车的后缀已移出白名单：不当域名
+    ExpectCommand(L"source.cc", L"source.cc");
+    ExpectCommand(L"script.pl", L"script.pl");
+    ExpectCommand(L"art.ai", L"art.ai");
+
     // 末段不是白名单 TLD
     ExpectCommand(L"192.168.1.1", L"192.168.1.1");
     ExpectCommand(L"a.b.c", L"a.b.c");
