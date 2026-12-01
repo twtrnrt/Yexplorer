@@ -2645,7 +2645,7 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
             break;
 
         case 2:   // 类型
-            m_cacheType = format::TypeText(entry.name, entry.isFolder);
+            m_cacheType = format::TypeText(entry.fullPath, entry.isFolder);
             displayInfo->item.pszText = const_cast<wchar_t*>(m_cacheType.c_str());
             break;
 

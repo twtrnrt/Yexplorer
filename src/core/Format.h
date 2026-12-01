@@ -41,10 +41,16 @@ std::wstring CapacityText(uint64_t bytes);
 
 // ----------------------------------------------------------------------------
 // 文件类型文本
-//   文件夹 → "文件夹"
-//   .dll   → "DLL 文件"
-//   无扩展名 → "文件"
+//   文件夹     → "文件夹"
+//   .lnk       → "快捷方式"
+//   .url       → "Internet 快捷方式"
+//   其他扩展名 → "扩展名 文件"（如 "DLL 文件"）
+//   无扩展名   → "文件"
+//
+// 参数传磁盘真实路径 fullPath（带后缀），不要传剥过后缀的显示名：
+// 快捷方式的 .lnk/.url 后缀在枚举显示名里已被去掉，拿显示名取扩展名
+// 会把 xxx.exe.lnk 误判成 EXE 文件。
 // ----------------------------------------------------------------------------
-std::wstring TypeText(const std::wstring& name, bool isFolder);
+std::wstring TypeText(const std::wstring& fullPath, bool isFolder);
 
 } // namespace format

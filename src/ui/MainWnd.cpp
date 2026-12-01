@@ -328,8 +328,8 @@ static bool CompareEntries(const shell::ShellEntry& left,
     }
 
     case 2:   // 类型
-        result = ::StrCmpLogicalW(format::TypeText(left.name, left.isFolder).c_str(),
-                                  format::TypeText(right.name, right.isFolder).c_str());
+        result = ::StrCmpLogicalW(format::TypeText(left.fullPath, left.isFolder).c_str(),
+                                  format::TypeText(right.fullPath, right.isFolder).c_str());
         break;
 
     case 3:   // 大小

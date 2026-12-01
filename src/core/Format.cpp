@@ -122,21 +122,37 @@ std::wstring CapacityText(uint64_t bytes)
     return std::wstring(buffer);
 }
 
-std::wstring TypeText(const std::wstring& name, bool isFolder)
+std::wstring TypeText(const std::wstring& fullPath, bool isFolder)
 {
     if (isFolder)
     {
         return L"文件夹";
     }
 
-    // 取最后一个点号后的扩展名
-    size_t dotPos = name.find_last_of(L'.');
-    if (dotPos == std::wstring::npos || dotPos == 0 || dotPos + 1 >= name.size())
+    // 取磁盘真实路径上最后一个点号后的扩展名。
+    // 这里必须用 fullPath（带后缀），不能用列表显示名：.lnk / .url 的后缀
+    // 在枚举时已从显示名剥掉，拿显示名取扩展名会把 xxx.exe.lnk 误判成
+    // EXE 文件，主名中间带点时也会误取中间段。
+    size_t dotPos = fullPath.find_last_of(L'.');
+    if (dotPos == std::wstring::npos || dotPos == 0 || dotPos + 1 >= fullPath.size())
     {
         return L"文件";
     }
 
-    std::wstring extension = name.substr(dotPos + 1);
+    // 带点的原始扩展名（如 ".lnk"），用于大小写不敏感的快捷方式判定
+    const std::wstring extensionWithDot = fullPath.substr(dotPos);
+
+    // 快捷方式类按系统口径给专门文案，不拼扩展名
+    if (::_wcsicmp(extensionWithDot.c_str(), L".lnk") == 0)
+    {
+        return L"快捷方式";
+    }
+    if (::_wcsicmp(extensionWithDot.c_str(), L".url") == 0)
+    {
+        return L"Internet 快捷方式";
+    }
+
+    std::wstring extension = fullPath.substr(dotPos + 1);
     for (auto& ch : extension)
     {
         ch = static_cast<wchar_t>(::towupper(ch));
