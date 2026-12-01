@@ -368,6 +368,7 @@ bool IconCache::Initialize()
     }
 
     m_initialized = true;
+
     return true;
 }
 
@@ -1207,16 +1208,35 @@ HICON IconCache::ArrowOverlay(IconSize size)
     {
         cachedSlot = QueryShortcutOverlayIndex(large);
     }
-    if (cachedSlot < 0)
+    // overlay 槽位是 1-based 的掩码位，0 视为无效
+    if (cachedSlot <= 0)
     {
         return nullptr;
     }
 
-    HICON icon = nullptr;
-    if (FAILED(list->GetIcon(cachedSlot, ILD_TRANSPARENT, &icon)) || icon == nullptr)
+    // 关键：掩码槽位不能直接当图像列表索引取图。先要经 GetOverlayImage
+    // 把 1-based overlay 槽位换算成基础图像列表里的 0-based 图像索引，
+    // 再用这个索引 GetIcon 才能拿到真正的箭头图标（否则会取到空白/错图）。
+    int baseImageIndex = -1;
+    const HRESULT hrOverlay = list->GetOverlayImage(cachedSlot, &baseImageIndex);
+    if (FAILED(hrOverlay) || baseImageIndex < 0)
     {
+        Logger::Warn(L"快捷方式箭头：GetOverlayImage 失败 slot=" +
+                     std::to_wstring(cachedSlot) + L"，hr=" +
+                     Logger::FormatHresult(hrOverlay));
         return nullptr;
     }
+
+    HICON icon = nullptr;
+    const HRESULT hrIcon = list->GetIcon(baseImageIndex, ILD_TRANSPARENT, &icon);
+    if (FAILED(hrIcon) || icon == nullptr)
+    {
+        Logger::Warn(L"快捷方式箭头：GetIcon 失败 img=" +
+                     std::to_wstring(baseImageIndex) + L"，hr=" +
+                     Logger::FormatHresult(hrIcon));
+        return nullptr;
+    }
+
     cachedIcon = icon;
     return cachedIcon;
 }
