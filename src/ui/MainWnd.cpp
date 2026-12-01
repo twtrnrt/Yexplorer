@@ -2804,19 +2804,24 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
         return true;
     };
 
+    // 是不是盘符绝对路径（C:\…）或 UNC 路径（\\服务器\…）。
+    auto isAbsolutePathLike = [](const std::wstring& s)
+    {
+        const bool driveAbsolute = s.size() >= 2 && s[1] == L':' &&
+            ((s[0] >= L'A' && s[0] <= L'Z') ||
+             (s[0] >= L'a' && s[0] <= L'z'));
+        const bool uncAbsolute = s.size() >= 2 &&
+            s[0] == L'\\' && s[1] == L'\\';
+        return driveAbsolute || uncAbsolute;
+    };
+
     // 在本地解析候选名：先当前目录相对路径 / 绝对路径，再退到 PATH（按原名查，不补扩展名）。
     // 命中时填 outPath、outIsDir 并返回 true；本地不存在返回 false。
     auto resolveLocal = [&](const std::wstring& name,
                             std::wstring& outPath, bool& outIsDir) -> bool
     {
-        const bool driveAbsolute = name.size() >= 2 && name[1] == L':' &&
-            ((name[0] >= L'A' && name[0] <= L'Z') ||
-             (name[0] >= L'a' && name[0] <= L'z'));
-        const bool uncAbsolute = name.size() >= 2 &&
-            name[0] == L'\\' && name[1] == L'\\';
-
         std::wstring candidate = name;
-        if (!driveAbsolute && !uncAbsolute && !workDir.empty())
+        if (!isAbsolutePathLike(name) && !workDir.empty())
         {
             candidate = workDir + L"\\" + name;
         }
@@ -2913,15 +2918,37 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
     }
 
     // ---------------- 命令 / 文档 ----------------
+    // 完整路径（盘符 / UNC）里可能带空格且用户没加引号：先用整条原文复核磁盘，
+    // 命中就把空格算进路径名，当一个文档 / 目录打开；整条查不到，再用命令行拆分出的
+    // 程序名 + 参数走命令流程，避免误伤 `notepad a.txt`、`C:\tools\app.exe --help` 这类。
     std::wstring localPath;
-    bool localIsDir = false;
-    if (resolveLocal(parsed.executable, localPath, localIsDir))
+    bool         localIsDir = false;
+    bool         localHit   = false;
+    bool         fromWhole  = false;
+
+    if (isAbsolutePathLike(parsed.raw))
+    {
+        if (resolveLocal(parsed.raw, localPath, localIsDir))
+        {
+            localHit  = true;
+            fromWhole = true;
+        }
+    }
+    if (!localHit &&
+        resolveLocal(parsed.executable, localPath, localIsDir))
+    {
+        localHit  = true;
+        fromWhole = false;
+    }
+
+    if (localHit)
     {
         if (localIsDir)
         {
             return openDirectory(localPath);
         }
-        return openLocalFile(localPath, parsed.arguments);
+        // 整条命中时没有可拆分的参数；拆分命中时透传原参数原文。
+        return openLocalFile(localPath, fromWhole ? std::wstring() : parsed.arguments);
     }
 
     // 本地没有：按命令交给系统，由它按 PATH 找可执行；参数透传，工作目录当前目录。
