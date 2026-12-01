@@ -86,18 +86,6 @@ const wchar_t* kTldWhitelist[] = {
     L"top", L"vip", L"site", L"online", L"shop", L"club", L"wang"
 };
 
-// 常见文档 / 媒体扩展名。末段命中这些时，按"文件名"对待，不当成裸域名
-// （例如 report.pdf、照片.jpg 不会被误认成网址）。
-const wchar_t* kDocumentExtensions[] = {
-    L"txt", L"doc", L"docx", L"xls", L"xlsx", L"ppt", L"pptx", L"pdf",
-    L"png", L"jpg", L"jpeg", L"gif", L"bmp", L"svg", L"mp3", L"mp4",
-    L"avi", L"mov", L"wav", L"flac", L"zip", L"rar", L"7z", L"csv",
-    L"md", L"json", L"xml", L"ini", L"html", L"htm", L"css", L"js",
-    L"ts", L"cpp", L"c", L"h", L"hpp", L"cs", L"py", L"java", L"rs",
-    L"go", L"log", L"epub", L"mobi", L"dwg", L"psd", L"ai", L"wps",
-    L"et", L"dps"
-};
-
 // 可执行 / 脚本后缀。命令首段带这些后缀时，明确按程序对待。
 const wchar_t* kExecutableExtensions[] = {
     L"exe", L"com", L"bat", L"cmd", L"msi", L"msp", L"msu", L"scr",
@@ -178,14 +166,8 @@ bool LooksLikeDomain(const std::wstring& host)
 
     const std::wstring tld = ToLower(labels.back());
 
-    // 末段是已知文档扩展名 → 这是文件名，不是域名
-    if (InList(tld, kDocumentExtensions,
-               sizeof(kDocumentExtensions) / sizeof(kDocumentExtensions[0])))
-    {
-        return false;
-    }
-
-    // 末段必须命中 TLD 白名单
+    // 末段必须命中 TLD 白名单；像 pdf/jpg/txt 这类扩展名本就不在白名单里，
+    // 自然不会被当成域名，无需再单独维护一份扩展名排除表。
     if (!InList(tld, kTldWhitelist,
                 sizeof(kTldWhitelist) / sizeof(kTldWhitelist[0])))
     {

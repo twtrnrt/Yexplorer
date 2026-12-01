@@ -98,7 +98,7 @@ void TestCommand()
 // ---- 不该被当成域名的输入 ----
 void TestNotDomain()
 {
-    // 文档扩展名：按文件名 / 命令走，不补 https://
+    // 末段是常见扩展名（不在 TLD 白名单）：按文件名 / 命令走，不补 https://
     ExpectCommand(L"照片.jpg", L"照片.jpg");
     ExpectCommand(L"notes.txt", L"notes.txt");
 
