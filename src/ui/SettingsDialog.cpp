@@ -39,7 +39,7 @@ namespace
 const wchar_t* kClassName = L"FileExplorerSettingsDialog";
 
 const int kClientWidth  = 460;
-const int kClientHeight = 950;
+const int kClientHeight = 980;
 const int kPadding      = 24;
 
 // 控件 ID
@@ -58,6 +58,7 @@ const int kControlIdWinE           = 4015;
 const int kControlIdTabs           = 4016;
 const int kControlIdSingleInstance = 4017;
 const int kControlIdCustomMenu     = 4020;
+const int kControlIdShortcutArrow  = 4021;
 
 const COLORREF kBackgroundColor = RGB(255, 255, 255);
 const COLORREF kTitleColor      = RGB(32, 32, 32);
@@ -113,7 +114,8 @@ const wchar_t* kNoListaryHintText = L"未检测到 Listary，此项不可用。"
 const wchar_t* kShellWindowCheckText = L"允许其它程序定位到我打开的文件（实验性）";
 const wchar_t* kShellWindowHintText  = L"注册为 Shell 窗口；Listary 等工具能读到当前目录。";
 
-const wchar_t* kOverlayTitle       = L"同步状态角标";
+const wchar_t* kOverlayTitle       = L"图标角标";
+const wchar_t* kShortcutArrowCheckText = L"快捷方式显示小箭头";
 const wchar_t* kOverlayCheckText  = L"显示同步状态";
 const wchar_t* kOverlayHintText   = L"在文件 / 文件夹图标左下角叠加 Git、网盘等同步状态标记；可在配置里限定目录范围。";
 const wchar_t* kOverlayConfigText  = L"配置…";
@@ -463,7 +465,10 @@ bool SettingsDialog::CreateDialogWindow()
     m_hCheckListary        = createCheck(kListaryCheckText, kControlIdListary, BS_AUTOCHECKBOX);
     m_hCheckShellWindow    = createCheck(kShellWindowCheckText, kControlIdShellWindow, BS_AUTOCHECKBOX);
 
-    // ---- 同步状态角标：总开关 ----
+    // ---- 图标角标：快捷方式箭头 + 同步状态总开关 ----
+    m_hCheckShortcutArrow = createCheck(kShortcutArrowCheckText, kControlIdShortcutArrow, BS_AUTOCHECKBOX);
+    SetChecked(m_hCheckShortcutArrow, core::Settings::Instance().ShowShortcutArrow());
+
     m_hCheckOverlay = createCheck(kOverlayCheckText, kControlIdOverlayEnabled, BS_AUTOCHECKBOX);
     SetChecked(m_hCheckOverlay, core::Settings::Instance().OverlayEnabled());
     RefreshOverlayControls();
@@ -533,19 +538,21 @@ void SettingsDialog::Layout()
     place(m_hCheckListary,        686);
     place(m_hCheckShellWindow,    716);
 
-    // 同步状态角标：总开关复选框（右侧给「配置…」按钮让位）
+    // 图标角标：第一行「快捷方式小箭头」；第二行「同步状态」总开关（右侧「配置…」按钮）
+    place(m_hCheckShortcutArrow, 814);
+
     const int overlayBtnWidth  = Scale(88);
     const int overlayBtnHeight = Scale(30);
     const int overlayBtnGap     = Scale(12);
     const int overlayBtnRight   = clientRect.right - padding;
     m_overlayConfigRect.left   = overlayBtnRight - overlayBtnWidth;
     m_overlayConfigRect.right   = overlayBtnRight;
-    m_overlayConfigRect.top    = Scale(810);
+    m_overlayConfigRect.top    = Scale(840);
     m_overlayConfigRect.bottom  = m_overlayConfigRect.top + overlayBtnHeight;
 
     if (m_hCheckOverlay != nullptr)
     {
-        ::MoveWindow(m_hCheckOverlay, padding, Scale(814),
+        ::MoveWindow(m_hCheckOverlay, padding, Scale(844),
                      m_overlayConfigRect.left - padding - overlayBtnGap, rowHeight, TRUE);
     }
 
@@ -1052,7 +1059,7 @@ void SettingsDialog::Draw(HDC dc)
     drawCard(352, 480, kQuickTitleShort);
     drawCard(492, 584, kWindowTitleShort);
     drawCard(596, 770, kSectionTitle);
-    drawCard(782, 884, kOverlayTitle);
+    drawCard(782, 914, kOverlayTitle);
 
     ::SelectObject(dc, m_font);
     ::SetTextColor(dc, kHintColor);
@@ -1088,8 +1095,8 @@ void SettingsDialog::Draw(HDC dc)
     }
 
     // 同步状态角标说明
-    RECT overlayHint = { Scale(kPadding), Scale(852),
-                         clientRect.right - Scale(kPadding), Scale(872) };
+    RECT overlayHint = { Scale(kPadding), Scale(876),
+                         clientRect.right - Scale(kPadding), Scale(896) };
     ::SetTextColor(dc, kHintColor);
     ::DrawTextW(dc, kOverlayHintText, -1, &overlayHint,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1180,6 +1187,14 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
             controlId == kControlIdListary)
         {
             OnRegistrationToggle(controlId);
+            return 0;
+        }
+
+        if (controlId == kControlIdShortcutArrow)
+        {
+            const bool want = IsChecked(m_hCheckShortcutArrow);
+            core::Settings::Instance().SetShowShortcutArrow(want);
+            core::Settings::Instance().Save();
             return 0;
         }
 

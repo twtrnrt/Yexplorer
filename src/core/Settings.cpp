@@ -353,6 +353,7 @@ bool Settings::Load()
 
         // ---------------- 同步状态角标（Overlay） ----------------
         m_overlayEnabled = json.value("overlayEnabled", true);
+        m_showShortcutArrow = json.value("showShortcutArrow", true);
         m_overlaySets.clear();
         if (json.contains("overlaySets") && json["overlaySets"].is_array())
         {
@@ -694,6 +695,12 @@ bool Settings::Save()
     if (!m_overlayEnabled)
     {
         json["overlayEnabled"] = false;
+    }
+
+    // 快捷方式箭头默认开，同样只有关掉时才写 false
+    if (!m_showShortcutArrow)
+    {
+        json["showShortcutArrow"] = false;
     }
     if (!m_overlaySets.empty())
     {

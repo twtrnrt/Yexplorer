@@ -13,6 +13,7 @@
 #include "shell/ShellDragDrop.h"
 #include "shell/ShellOverlay.h"
 #include "core/Format.h"
+#include "core/Settings.h"
 #include "core/Logger.h"
 #include "core/PinyinInitials.h"   // 汉字 → 拼音首字母（按字母跳转时匹配中文名）
 
@@ -209,6 +210,34 @@ static bool NeedsOwnIcon(const std::wstring& name)
     }
 
     for (auto candidate : kOwnIconExtensions)
+    {
+        if (extension == candidate)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 判断路径是不是快捷方式（.lnk 普通快捷方式 / .url 网址快捷方式），用于叠系统箭头角标。
+// 扩展名从完整路径取（和类型列口径一致），避免显示名剥过后缀造成误判。
+static bool IsShortcutPath(const std::wstring& fullPath)
+{
+    static const wchar_t* const kShortcutExtensions[] = { L".lnk", L".url" };
+
+    const size_t dotPos = fullPath.find_last_of(L'.');
+    if (dotPos == std::wstring::npos)
+    {
+        return false;
+    }
+
+    std::wstring extension = fullPath.substr(dotPos);
+    for (auto& ch : extension)
+    {
+        ch = static_cast<wchar_t>(::towlower(ch));
+    }
+
+    for (auto candidate : kShortcutExtensions)
     {
         if (extension == candidate)
         {
@@ -750,6 +779,16 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry) const
         (IsCutPath(entry.fullPath) || entry.isHidden || entry.isSystemFile))
     {
         iconIndex = m_iconCache->GetDimmedIconIndex(iconIndex, iconSize);
+    }
+
+    // 快捷方式箭头：叠在半透明层之上、同步角标之下（主图标 → 箭头 → 同步角标）。
+    // 开关关闭时这里整段跳过，和现状完全一致：不取箭头、不合成、不新增任何查询。
+    if (core::Settings::Instance().ShowShortcutArrow() && IsShortcutPath(entry.fullPath))
+    {
+        if (HICON arrow = m_iconCache->ArrowOverlay(iconSize))
+        {
+            iconIndex = m_iconCache->GetCompositeIconIndex(iconIndex, arrow, iconSize);
+        }
     }
 
     // 同步状态角标：叠在淡化层之上。overlayIndex 由后台判定写入，-1 表示未命中。

@@ -296,6 +296,12 @@ public:
     const std::vector<OverlaySet>& OverlaySets() const { return m_overlaySets; }
     void SetOverlaySets(const std::vector<OverlaySet>& sets) { m_overlaySets = sets; }
 
+    // ---------------- 快捷方式箭头 ----------------
+    // 总开关：默认勾上（首次安装默认在 .lnk / .url 图标左下角叠系统箭头）。
+    // 关闭时不取箭头、不合成，图标走原有流程，等价现状。
+    bool ShowShortcutArrow() const { return m_showShortcutArrow; }
+    void SetShowShortcutArrow(bool enabled) { m_showShortcutArrow = enabled; }
+
     // ---------------- 「打开方式」账本 ----------------
     const std::vector<OpenWithEntry>& OpenWithEntries() const { return m_openWith; }
 
@@ -351,6 +357,9 @@ private:
     // 同步状态角标：总开关默认开；各套显示范围（顺序即优先级）
     bool                      m_overlayEnabled = true;
     std::vector<OverlaySet>   m_overlaySets;
+
+    // 快捷方式箭头：默认开；关闭时不叠箭头，等价现状
+    bool                      m_showShortcutArrow = true;
 
     // 「打开方式」账本（按扩展名分组）
     std::vector<OpenWithEntry> m_openWith;

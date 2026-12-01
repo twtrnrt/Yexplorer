@@ -301,6 +301,10 @@ IconCache::~IconCache()
     m_hImageList       = nullptr;
     m_hMediumImageList = nullptr;
     m_hLargeImageList  = nullptr;
+
+    // 快捷方式箭头是我们自己从系统列表 GetIcon 取出来的，需要自己销毁
+    if (m_arrowSmall  != nullptr) { ::DestroyIcon(m_arrowSmall);  m_arrowSmall  = nullptr; }
+    if (m_arrowLarge  != nullptr) { ::DestroyIcon(m_arrowLarge);  m_arrowLarge  = nullptr; }
 }
 
 bool IconCache::Initialize()
@@ -1158,6 +1162,63 @@ int IconCache::GetDimmedIconIndex(int originalIndex, IconSize size)
 
     dimmedCache[originalIndex] = newIndex;
     return newIndex;
+}
+
+// ============================================================================
+// 快捷方式箭头（系统自带 overlay）
+// ============================================================================
+
+int IconCache::QueryShortcutOverlayIndex(bool large)
+{
+    SHFILEINFOW fi = {};
+    // 假文件名 + USEFILEATTRIBUTES：系统不真的访问磁盘，只按扩展名问图标
+    const DWORD flags = SHGFI_ICON | SHGFI_OVERLAYINDEX |
+                        (large ? SHGFI_LARGEICON : SHGFI_SMALLICON) |
+                        SHGFI_USEFILEATTRIBUTES;
+    const DWORD_PTR ret = ::SHGetFileInfoW(L"shortcut.lnk", FILE_ATTRIBUTE_NORMAL,
+                                            &fi, sizeof(fi), flags);
+    if (ret == 0)
+    {
+        return -1;
+    }
+    // SHGFI_OVERLAYINDEX：overlay 槽位号放在 iIcon 高 8 位
+    return (fi.iIcon >> 24) & 0xFF;
+}
+
+HICON IconCache::ArrowOverlay(IconSize size)
+{
+    const bool  large       = (size != IconSize::Small);
+    HICON&      cachedIcon = large ? m_arrowLarge : m_arrowSmall;
+    int&        cachedSlot = large ? m_arrowIndexLarge : m_arrowIndexSmall;
+    IImageList* list       = large ? m_largeSystemImageList.get()
+                                   : m_systemImageList.get();
+
+    // 已取到就直接复用（两档各缓存一份）
+    if (cachedIcon != nullptr)
+    {
+        return cachedIcon;
+    }
+    if (!m_initialized || list == nullptr)
+    {
+        return nullptr;
+    }
+
+    if (cachedSlot < 0)
+    {
+        cachedSlot = QueryShortcutOverlayIndex(large);
+    }
+    if (cachedSlot < 0)
+    {
+        return nullptr;
+    }
+
+    HICON icon = nullptr;
+    if (FAILED(list->GetIcon(cachedSlot, ILD_TRANSPARENT, &icon)) || icon == nullptr)
+    {
+        return nullptr;
+    }
+    cachedIcon = icon;
+    return cachedIcon;
 }
 
 // ============================================================================

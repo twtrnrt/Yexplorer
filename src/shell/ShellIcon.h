@@ -187,6 +187,15 @@ public:
     // ------------------------------------------------------------------
     int GetCompositeIconIndex(int baseIndex, HICON overlay, IconSize size = IconSize::Small);
 
+    // ------------------------------------------------------------------
+    // 取「快捷方式箭头」小角标（系统自带的那个左下角箭头）。
+    //
+    // 懒加载：第一次调用时向系统查询快捷方式 overlay 在系统图像列表里的槽位，
+    // 按尺寸各取一份 HICON 缓存；取不到返回 nullptr（调用方不叠加即可）。
+    // 只在「设置里开启快捷方式箭头」且条目是 .lnk/.url 时才会被调到。
+    // ------------------------------------------------------------------
+    HICON ArrowOverlay(IconSize size = IconSize::Small);
+
 private:
     // ---- 后台取图标 ----
 
@@ -245,6 +254,9 @@ private:
     // 把主图标与 overlay 小角标合成一张图；失败返回 nullptr
     HICON CreateCompositeIcon(HICON base, HICON overlay, int size);
 
+    // 向系统查询快捷方式箭头 overlay 在系统图像列表里的槽位号；取不到返回 -1
+    int QueryShortcutOverlayIndex(bool large);
+
 private:
     wil::com_ptr<IImageList> m_systemImageList;       // 系统小图标图像列表（16px）
     wil::com_ptr<IImageList> m_mediumSystemImageList; // 系统中图标图像列表（32px）
@@ -287,6 +299,13 @@ private:
     // 全透明占位图标（16 / 48）的索引
     int m_placeholderSmall = -1;
     int m_placeholderLarge = -1;
+
+    // 快捷方式箭头 overlay（16 / 48 各一份，懒加载；nullptr 表示还没取到）
+    HICON m_arrowSmall  = nullptr;
+    HICON m_arrowLarge  = nullptr;
+    // 箭头在系统图像列表里的槽位号（-1 表示还没查过 / 取不到）
+    int   m_arrowIndexSmall = -1;
+    int   m_arrowIndexLarge  = -1;
 
     // 后台线程自己的系统图像列表：COM 对象不能跨线程用，线程里自己拿一份
     IImageList* m_workerSmallList = nullptr;

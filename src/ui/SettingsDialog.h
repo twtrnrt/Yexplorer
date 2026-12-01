@@ -116,6 +116,9 @@ private:
     bool  m_pressedOverlayConfig = false;
     bool  m_overlayConfigDirty = false;
 
+    // 快捷方式箭头：图标左下角叠系统自带小箭头的开关复选框
+    HWND  m_hCheckShortcutArrow = nullptr;
+
     // 自定义右键菜单入口（原生按钮，点开 ContextMenuDialog）
     HWND  m_hCtxMenuButton = nullptr;
 
