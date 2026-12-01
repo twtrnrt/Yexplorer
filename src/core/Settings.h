@@ -302,6 +302,11 @@ public:
     bool ShowShortcutArrow() const { return m_showShortcutArrow; }
     void SetShowShortcutArrow(bool enabled) { m_showShortcutArrow = enabled; }
 
+    // ---------------- 地址栏运行命令 / 打开网址 ----------------
+    // 总开关：默认勾上。关闭时地址栏回车只按目录路径导航，不解析命令 / 网址，等价现状。
+    bool AddressBarRunEnabled() const { return m_addressBarRunEnabled; }
+    void SetAddressBarRunEnabled(bool enabled) { m_addressBarRunEnabled = enabled; }
+
     // ---------------- 「打开方式」账本 ----------------
     const std::vector<OpenWithEntry>& OpenWithEntries() const { return m_openWith; }
 
@@ -360,6 +365,9 @@ private:
 
     // 快捷方式箭头：默认开；关闭时不叠箭头，等价现状
     bool                      m_showShortcutArrow = true;
+
+    // 地址栏运行命令 / 打开网址：默认开；关闭时只按目录导航，等价现状
+    bool                      m_addressBarRunEnabled = true;
 
     // 「打开方式」账本（按扩展名分组）
     std::vector<OpenWithEntry> m_openWith;

@@ -354,6 +354,7 @@ bool Settings::Load()
         // ---------------- 同步状态角标（Overlay） ----------------
         m_overlayEnabled = json.value("overlayEnabled", true);
         m_showShortcutArrow = json.value("showShortcutArrow", true);
+        m_addressBarRunEnabled = json.value("addressBarRunEnabled", true);
         m_overlaySets.clear();
         if (json.contains("overlaySets") && json["overlaySets"].is_array())
         {
@@ -701,6 +702,12 @@ bool Settings::Save()
     if (!m_showShortcutArrow)
     {
         json["showShortcutArrow"] = false;
+    }
+
+    // 地址栏运行 / 网址默认开，只有关掉时才写 false
+    if (!m_addressBarRunEnabled)
+    {
+        json["addressBarRunEnabled"] = false;
     }
     if (!m_overlaySets.empty())
     {

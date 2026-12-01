@@ -91,6 +91,7 @@ private:
     HWND  m_hCheck = nullptr;
     HWND  m_hCheckHidden = nullptr;
     HWND  m_hCheckSystem = nullptr;
+    HWND  m_hCheckAddressRun = nullptr;
 
     // 启动位置（下拉框）
     HWND  m_hStartupCombo = nullptr;

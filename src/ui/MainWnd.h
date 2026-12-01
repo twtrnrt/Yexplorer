@@ -510,6 +510,11 @@ private:
     // 返回 false 表示"不归我们管"（特殊类型、或者没配置又跳过了），调用方走原来的逻辑。
     bool TryOpenFileWithOurChoice(const std::wstring& filePath, const std::wstring& extension);
 
+    // 地址栏回车分流：网址 → 默认浏览器；命令 / 程序 → 运行；已存在的文档 → 按关联打开。
+    // 返回 true 表示已按网址 / 命令 / 文档处理（不再当目录枚举）；
+    // 返回 false 表示认不出，调用方维持原来的目录枚举流程。
+    bool LaunchFromAddressBar(const std::wstring& text);
+
     // 双击压缩包（zip / rar / 7z…）的打开判定：走「打开方式」账本，
     // 没设过就弹设置窗口并默认用本程序，设过就按设过的打开。
     void OpenContainerEntry(const shell::ShellEntry& entry);

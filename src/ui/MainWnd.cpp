@@ -19,6 +19,7 @@
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "core/Settings.h"
+#include "core/AddressInput.h"
 #include "shell/ContainerExtract.h"
 #include "shell/ActionRunner.h"
 #include "shell/ShellClipboard.h"
@@ -2736,9 +2737,154 @@ void MainWindow::NavigateToPath(const std::wstring& path)
 
     Logger::Info(L"导航到：" + path);
 
+    // 地址栏「运行命令 / 打开网址」开关打开时，先按 网址 → 命令/文档 → 目录 分流。
+    // LaunchFromAddressBar 返回 true 表示已经启动了网址 / 程序 / 文档，窗口停在
+    // 当前目录，不再枚举；返回 false 表示认不出，维持原来的目录枚举流程。
+    if (core::Settings::Instance().AddressBarRunEnabled() &&
+        LaunchFromAddressBar(path))
+    {
+        return;
+    }
+
     // 历史栈推迟到枚举成功后再记：万一这个路径打不开，不污染后退 / 向上。
     // m_navFromEdit 由地址栏回调按当时是否处于编辑态填好。
     StartEnumeration(path, /*pushHistory=*/true);
+}
+
+// ----------------------------------------------------------------------------
+// 地址栏回车分流：网址 → 默认浏览器；命令 / 程序 → 运行；已存在的文档 → 按关联打开。
+//
+// 返回 true：已经按网址 / 命令 / 文档处理（无论成败），不再当目录枚举；
+// 返回 false：认不出（或解析出来是个目录），调用方维持原来的目录枚举流程。
+// ----------------------------------------------------------------------------
+bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
+{
+    const addressinput::Result parsed = addressinput::Parse(text);
+
+    // 命名空间路径 / 认不出：交回目录枚举
+    if (parsed.kind == addressinput::Kind::Path)
+    {
+        return false;
+    }
+
+    const std::wstring workDir = CurrentPath();
+
+    // 启动成功后：窗口停在当前目录，收起还开着的编辑框，地址栏回填成当前路径。
+    auto settleOnCurrentFolder = [this]()
+    {
+        ApplyAddressBar(CurrentPath());
+        m_addressBar.EndEditing();
+        m_navFromEdit = false;
+    };
+
+    // 失败：保留编辑框并染红；按需求三口径不走状态栏、不弹系统错误框。
+    // 复位来源标记，避免影响后续非编辑来源。
+    auto markFailed = [this]()
+    {
+        if (m_navFromEdit)
+        {
+            m_addressBar.SetEditError(true);
+        }
+        m_navFromEdit = false;
+    };
+
+    // ---------------- 网址 ----------------
+    if (parsed.kind == addressinput::Kind::Url)
+    {
+        HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", parsed.url.c_str(),
+                                           nullptr, workDir.c_str(), SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) > 32)
+        {
+            Logger::Info(L"地址栏打开网址：" + parsed.url);
+            settleOnCurrentFolder();
+            return true;
+        }
+        Logger::Error(L"打开网址失败：" + parsed.url);
+        markFailed();
+        return true;
+    }
+
+    // ---------------- 命令 / 文档 ----------------
+    // 先把首段解析成磁盘路径：绝对路径（盘符 X: 或 UNC \\server）直接用，
+    // 相对路径拼当前所在目录。
+    const std::wstring& exe = parsed.executable;
+    const bool driveAbsolute = exe.size() >= 2 && exe[1] == L':' &&
+        ((exe[0] >= L'A' && exe[0] <= L'Z') ||
+         (exe[0] >= L'a' && exe[0] <= L'z'));
+    const bool uncAbsolute = exe.size() >= 2 &&
+        exe[0] == L'\\' && exe[1] == L'\\';
+    const bool isAbsolute = driveAbsolute || uncAbsolute;
+
+    std::wstring targetPath = exe;
+    if (!isAbsolute && !workDir.empty())
+    {
+        targetPath = workDir + L"\\" + targetPath;
+    }
+
+    const DWORD attr = ::GetFileAttributesW(targetPath.c_str());
+    const bool exists = (attr != INVALID_FILE_ATTRIBUTES);
+    const bool isDirectory = exists && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+    // 是目录 → 交回目录枚举，不当命令跑
+    if (isDirectory)
+    {
+        return false;
+    }
+
+    if (exists)
+    {
+        const std::wstring extension = shell::ExtensionKeyForPath(targetPath);
+
+        // 可执行 / 脚本：直接运行，参数透传，工作目录 = 当前所在文件夹
+        if (addressinput::IsExecutableExtension(extension))
+        {
+            const wchar_t* args = parsed.arguments.empty()
+                                      ? nullptr : parsed.arguments.c_str();
+            HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", targetPath.c_str(),
+                                                args, workDir.c_str(), SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(result) > 32)
+            {
+                Logger::Info(L"地址栏运行程序：" + targetPath);
+                settleOnCurrentFolder();
+                return true;
+            }
+            Logger::Error(L"运行程序失败：" + targetPath);
+            markFailed();
+            return true;
+        }
+
+        // 文档：先走我们的「打开方式」账本（没设过会弹打开方式窗口），
+        // 没接管再按系统默认关联兜底。
+        if (TryOpenFileWithOurChoice(targetPath, extension))
+        {
+            settleOnCurrentFolder();
+            return true;
+        }
+        if (shell::LaunchWithSystemDefault(m_hWnd, targetPath))
+        {
+            settleOnCurrentFolder();
+            return true;
+        }
+        Logger::Error(L"打开文档失败：" + targetPath);
+        markFailed();
+        return true;
+    }
+
+    // 不是磁盘上的文件：按命令交给系统，由它按 PATH 找可执行；参数透传，工作目录当前目录。
+    const wchar_t* args = parsed.arguments.empty()
+                              ? nullptr : parsed.arguments.c_str();
+    HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", parsed.executable.c_str(),
+                                       args, workDir.c_str(), SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) > 32)
+    {
+        Logger::Info(L"地址栏运行命令：" + parsed.executable);
+        settleOnCurrentFolder();
+        return true;
+    }
+
+    Logger::Error(L"运行命令失败：" + parsed.executable);
+    markFailed();
+    return true;
 }
 
 // ============================================================================

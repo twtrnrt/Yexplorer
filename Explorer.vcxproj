@@ -144,6 +144,7 @@
   <!-- ==================== 源文件列表 ==================== -->
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\core\AddressInput.cpp" />
     <ClCompile Include="src\core\Format.cpp" />
     <ClCompile Include="src\core\FolderWatcher.cpp" />
     <ClCompile Include="src\core\Logger.cpp" />
@@ -196,6 +197,7 @@
 
   <ItemGroup>
     <ClInclude Include="src\core\AsyncTask.h" />
+    <ClInclude Include="src\core\AddressInput.h" />
     <ClInclude Include="src\core\Format.h" />
     <ClInclude Include="src\core\FolderWatcher.h" />
     <ClInclude Include="src\core\Logger.h" />

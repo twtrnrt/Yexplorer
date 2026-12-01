@@ -59,6 +59,7 @@ const int kControlIdTabs           = 4016;
 const int kControlIdSingleInstance = 4017;
 const int kControlIdCustomMenu     = 4020;
 const int kControlIdShortcutArrow  = 4021;
+const int kControlIdAddressRun      = 4022;
 
 const COLORREF kBackgroundColor = RGB(255, 255, 255);
 const COLORREF kTitleColor      = RGB(32, 32, 32);
@@ -73,6 +74,7 @@ const wchar_t* kHintText2 = L"不勾选就是纯文字菜单（默认，弹出�
 
 const wchar_t* kHiddenCheckText = L"显示隐藏的文件和文件夹";
 const wchar_t* kSystemCheckText = L"显示受保护的操作系统文件";
+const wchar_t* kAddressRunCheckText = L"地址栏运行命令 / 打开网址";
 const wchar_t* kHiddenHintText  = L"隐藏项用浅灰文字标示。改动立即生效，不用重启程序。";
 
 const wchar_t* kStartupTitle = L"启动位置";
@@ -413,6 +415,8 @@ bool SettingsDialog::CreateDialogWindow()
     m_hCheck       = createCheck(L"右键菜单显示图标", kControlIdMenuIcons, BS_AUTOCHECKBOX);
     m_hCheckHidden = createCheck(kHiddenCheckText, kControlIdShowHidden, BS_AUTOCHECKBOX);
     m_hCheckSystem = createCheck(kSystemCheckText, kControlIdShowSystem, BS_AUTOCHECKBOX);
+    m_hCheckAddressRun = createCheck(kAddressRunCheckText, kControlIdAddressRun, BS_AUTOCHECKBOX);
+    SetChecked(m_hCheckAddressRun, core::Settings::Instance().AddressBarRunEnabled());
 
     // 自定义右键菜单入口：原生按钮，点了开独立配置窗口
     m_hCtxMenuButton = ::CreateWindowExW(
@@ -514,8 +518,9 @@ void SettingsDialog::Layout()
         ::MoveWindow(m_hCheck, padding, Scale(112),
                      ctxButtonX - padding - Scale(8), rowHeight, TRUE);
     }
-    place(m_hCheckHidden, 146);
-    place(m_hCheckSystem, 180);
+    place(m_hCheckHidden, 138);
+    place(m_hCheckSystem, 164);
+    place(m_hCheckAddressRun, 190);
 
     // 启动位置下拉框（给下拉列表留足高度）
     if (m_hStartupCombo != nullptr)
@@ -597,18 +602,21 @@ void SettingsDialog::ApplyCheckState()
     const bool showHidden = IsChecked(m_hCheckHidden);
     const bool showSystem = IsChecked(m_hCheckSystem);
     const bool shellWindow = IsChecked(m_hCheckShellWindow);
+    const bool addressRun = IsChecked(m_hCheckAddressRun);
 
     core::Settings& settings = core::Settings::Instance();
     settings.SetMenuIcons(showIcons);
     settings.SetShowHiddenFiles(showHidden);
     settings.SetShowSystemFiles(showSystem);
     settings.SetShellWindowIntegration(shellWindow);
+    settings.SetAddressBarRunEnabled(addressRun);
     settings.Save();
 
     Logger::Info(std::wstring(L"设置：右键菜单显示图标 = ") + (showIcons ? L"开" : L"关") +
                  L"，显示隐藏文件 = " + (showHidden ? L"开" : L"关") +
                  L"，显示系统文件 = " + (showSystem ? L"开" : L"关") +
-                 L"，Shell 窗口集成 = " + (shellWindow ? L"开" : L"关"));
+                 L"，Shell 窗口集成 = " + (shellWindow ? L"开" : L"关") +
+                 L"，地址栏运行/网址 = " + (addressRun ? L"开" : L"关"));
 }
 
 void SettingsDialog::ApplyStartupLocation()
@@ -1064,8 +1072,8 @@ void SettingsDialog::Draw(HDC dc)
     ::SelectObject(dc, m_font);
     ::SetTextColor(dc, kHintColor);
 
-    RECT viewHint = { Scale(kPadding), Scale(212),
-                      clientRect.right - Scale(kPadding), Scale(232) };
+    RECT viewHint = { Scale(kPadding), Scale(218),
+                      clientRect.right - Scale(kPadding), Scale(238) };
     ::DrawTextW(dc, L"隐藏/系统项用浅灰显示；改动立即生效。", -1, &viewHint,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -1154,6 +1162,7 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         if (controlId == kControlIdMenuIcons ||
             controlId == kControlIdShowHidden ||
             controlId == kControlIdShowSystem ||
+            controlId == kControlIdAddressRun ||
             controlId == kControlIdShellWindow)
         {
             ApplyCheckState();
@@ -1388,6 +1397,7 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         m_hCheck = nullptr;
         m_hCheckHidden = nullptr;
         m_hCheckSystem = nullptr;
+        m_hCheckAddressRun = nullptr;
         m_hStartupCombo = nullptr;
         m_hCheckBackground = nullptr;
         m_hCheckWinE = nullptr;
