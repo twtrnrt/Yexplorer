@@ -7109,14 +7109,10 @@ bool MainWindow::TryOpenFileWithOurChoice(const std::wstring& filePath,
         ui::OpenWithDialog dialog(m_hWnd, &m_iconCache);
         dialog.ShowModal(extension, neverConfigured, filePath);
 
-        // 没设默认就关掉了（点「关闭」）→ 这次按系统默认打开，不记录，下次还会问
+        // 点「关闭」/右上角 X：不打开这个文件，也不记账，下次再双击还会问。
+        // 返回 true 表示这次已处理，外层不会再走系统默认兜底打开。
         if (!dialog.OpenRequested())
         {
-            if (!shell::LaunchWithSystemDefault(m_hWnd, filePath))
-            {
-                ::MessageBoxW(m_hWnd, L"按系统默认打开失败。",
-                              L"打开文件", MB_OK | MB_ICONERROR);
-            }
             return true;
         }
 
@@ -7182,7 +7178,7 @@ bool MainWindow::TryOpenFileWithOurChoice(const std::wstring& filePath,
 //        · 设的是「本程序」→ 就在这个窗口里进去浏览（等同资源管理器双击 zip）
 //        · 设的是别的程序  → 用那个程序打开（.rar 用 WinRAR 这类场景）
 //   2. 没设过 → 弹「打开方式」窗口，候选里多一条「Yexplorer（本程序）」并默认选中；
-//      用户点「打开」就按选中的走；直接关窗口＝按默认（本程序）进去浏览。
+//      用户点「打开」就按选中的走；点「关闭」/X 则不进包、不打开，下次再双击还会问。
 // ============================================================================
 void MainWindow::OpenContainerEntry(const shell::ShellEntry& entry)
 {
@@ -7226,8 +7222,7 @@ void MainWindow::OpenContainerEntry(const shell::ShellEntry& entry)
 
         if (!dialog.OpenRequested())
         {
-            // 直接关窗口：按默认（本程序）进去浏览，和资源管理器双击 zip 一样
-            NavigateContainerEntry(entry);
+            // 点「关闭」/X：不进包、不打开，也不记账；下次再双击还会问
             return;
         }
 
