@@ -679,7 +679,7 @@ void MainWindow::CreateChildControls()
     });
     m_fileListView.SetRenameCallback([this](size_t index, const std::wstring& newName)
     {
-        DoRename(index, newName);
+        return DoRename(index, newName);
     });
 
     // ---------------- 2b. 左侧导航栏 ----------------
@@ -7897,20 +7897,20 @@ void MainWindow::SaveWindowState()
 // 重命名
 // ============================================================================
 
-void MainWindow::DoRename(size_t index, const std::wstring& newName)
+bool MainWindow::DoRename(size_t index, const std::wstring& newName)
 {
     std::wstring oldPath = m_fileListView.ItemPath(index);
     std::wstring oldName = m_fileListView.ItemName(index);
 
     if (oldPath.empty() || newName.empty())
     {
-        return;
+        return true;   // 无实际改动，保留原名即可
     }
 
     // 名字压根没变，什么都不用做
     if (_wcsicmp(oldName.c_str(), newName.c_str()) == 0)
     {
-        return;
+        return true;
     }
 
     HRESULT hr = shellops::RenameItem(oldPath, newName, m_hWnd);
@@ -7921,7 +7921,7 @@ void MainWindow::DoRename(size_t index, const std::wstring& newName)
                       L"，" + Logger::FormatHresult(hr));
         // 失败了列表里还显示着编辑器里的新名字，重扫一遍回到真实状态
         RefreshCurrentFolder();
-        return;
+        return false;
     }
 
     Logger::Info(L"重命名成功：" + oldName + L" → " + newName);
@@ -7971,6 +7971,7 @@ void MainWindow::DoRename(size_t index, const std::wstring& newName)
         UpdateTitle();
         UpdateStatusBar();
     }
+    return true;
 }
 
 // ============================================================================

@@ -65,7 +65,8 @@ public:
     using ActivateCallback    = std::function<void(size_t index, bool openInNewWindow)>;
     using ContextMenuCallback = std::function<void(POINT screenPoint)>;
     using ColumnClickCallback = std::function<void(int column)>;
-    using RenameCallback      = std::function<void(size_t index, const std::wstring& newName)>;
+    // 返回 true = 改名成功（列表采纳新名）；false = 失败（列表放弃新名、弹回原名）。
+    using RenameCallback      = std::function<bool(size_t index, const std::wstring& newName)>;
 
     // 拖完之后通知：参数是最终效果（DROPEFFECT_MOVE 表示文件被搬走了）
     using DragCompletedCallback = std::function<void(DWORD effect)>;

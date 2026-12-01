@@ -578,7 +578,7 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void SortEntries();          // 按当前排序状态排一遍数据
 
     // ---- 重命名 ----
-    void DoRename(size_t index, const std::wstring& newName);
+    bool DoRename(size_t index, const std::wstring& newName);
 
     // 取当前结果（加锁拿一份引用，避免和枚举线程抢）
     std::shared_ptr<shell::EnumerateResult> CurrentResult();

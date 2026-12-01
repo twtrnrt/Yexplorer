@@ -3198,11 +3198,15 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
         }
 
         int index = info->item.iItem;
+        bool accepted = true;
         if (index >= 0 && m_onRename)
         {
-            m_onRename(static_cast<size_t>(index), std::wstring(info->item.pszText));
+            accepted = m_onRename(static_cast<size_t>(index),
+                                  std::wstring(info->item.pszText));
         }
-        return 0;
+        // 成功返回 0（FALSE）采纳新名；失败返回非零（TRUE）放弃编辑、把这一行
+        // 文字弹回原名，避免控件先采纳了新名字、后台重扫又被最小范围更新跳过而残留。
+        return accepted ? 0 : TRUE;
     }
 
     default:
