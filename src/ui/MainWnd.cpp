@@ -2881,6 +2881,14 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
         return true;
     };
 
+    // 命中本地目录：直接用查到的完整路径进目录。这里不能回传输入的裸名——
+    // 枚举层按进程工作目录解析相对名，会找不到浏览目录下的同名文件夹而染红。
+    auto openDirectory = [&](const std::wstring& path) -> bool
+    {
+        StartEnumeration(path, /*pushHistory=*/true);
+        return true;
+    };
+
     // ---------------- 纯网址：直接交默认浏览器 ----------------
     if (parsed.kind == addressinput::Kind::Url)
     {
@@ -2897,7 +2905,7 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
         {
             if (localIsDir)
             {
-                return false; // 是目录 → 交回目录枚举
+                return openDirectory(localPath);
             }
             return openLocalFile(localPath, parsed.arguments);
         }
@@ -2911,7 +2919,7 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
     {
         if (localIsDir)
         {
-            return false; // 是目录 → 交回目录枚举，不当命令跑
+            return openDirectory(localPath);
         }
         return openLocalFile(localPath, parsed.arguments);
     }
