@@ -679,7 +679,7 @@ void MainWindow::CreateChildControls()
     });
     m_fileListView.SetRenameCallback([this](size_t index, const std::wstring& newName)
     {
-        return DoRename(index, newName);
+        DoRename(index, newName);
     });
 
     // ---------------- 2b. 左侧导航栏 ----------------
@@ -7897,20 +7897,20 @@ void MainWindow::SaveWindowState()
 // 重命名
 // ============================================================================
 
-bool MainWindow::DoRename(size_t index, const std::wstring& newName)
+void MainWindow::DoRename(size_t index, const std::wstring& newName)
 {
     std::wstring oldPath = m_fileListView.ItemPath(index);
     std::wstring oldName = m_fileListView.ItemName(index);
 
     if (oldPath.empty() || newName.empty())
     {
-        return true;   // 无实际改动，保留原名即可
+        return;
     }
 
     // 名字压根没变，什么都不用做
     if (_wcsicmp(oldName.c_str(), newName.c_str()) == 0)
     {
-        return true;
+        return;
     }
 
     HRESULT hr = shellops::RenameItem(oldPath, newName, m_hWnd);
@@ -7921,7 +7921,18 @@ bool MainWindow::DoRename(size_t index, const std::wstring& newName)
                       L"，" + Logger::FormatHresult(hr));
         // 失败了列表里还显示着编辑器里的新名字，重扫一遍回到真实状态
         RefreshCurrentFolder();
-        return false;
+        return;
+    }
+
+    // 返回成功码也可能是被「跳过」：这一项没改成，文件仍旧名。重名时新路径本就
+    // 存在（那个同名文件），不能查新路径；改查旧路径是否已消失——旧路径还在就
+    // 说明没改成，按失败重扫回旧名，也不记撤销栈。
+    const DWORD oldAttr = ::GetFileAttributesW(oldPath.c_str());
+    if (oldAttr != INVALID_FILE_ATTRIBUTES)
+    {
+        Logger::Error(L"重命名未生效（被跳过）：" + oldName + L" → " + newName);
+        RefreshCurrentFolder();
+        return;
     }
 
     Logger::Info(L"重命名成功：" + oldName + L" → " + newName);
@@ -7971,7 +7982,6 @@ bool MainWindow::DoRename(size_t index, const std::wstring& newName)
         UpdateTitle();
         UpdateStatusBar();
     }
-    return true;
 }
 
 // ============================================================================
