@@ -2788,89 +2788,135 @@ bool MainWindow::LaunchFromAddressBar(const std::wstring& text)
         m_navFromEdit = false;
     };
 
-    // ---------------- 网址 ----------------
-    if (parsed.kind == addressinput::Kind::Url)
+    // 交默认浏览器打开网址
+    auto openUrl = [&](const std::wstring& url) -> bool
     {
-        HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", parsed.url.c_str(),
+        HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", url.c_str(),
                                            nullptr, workDir.c_str(), SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(result) > 32)
         {
-            Logger::Info(L"地址栏打开网址：" + parsed.url);
+            Logger::Info(L"地址栏打开网址：" + url);
             settleOnCurrentFolder();
             return true;
         }
-        Logger::Error(L"打开网址失败：" + parsed.url);
+        Logger::Error(L"打开网址失败：" + url);
         markFailed();
         return true;
-    }
+    };
 
-    // ---------------- 命令 / 文档 ----------------
-    // 先把首段解析成磁盘路径：绝对路径（盘符 X: 或 UNC \\server）直接用，
-    // 相对路径拼当前所在目录。
-    const std::wstring& exe = parsed.executable;
-    const bool driveAbsolute = exe.size() >= 2 && exe[1] == L':' &&
-        ((exe[0] >= L'A' && exe[0] <= L'Z') ||
-         (exe[0] >= L'a' && exe[0] <= L'z'));
-    const bool uncAbsolute = exe.size() >= 2 &&
-        exe[0] == L'\\' && exe[1] == L'\\';
-    const bool isAbsolute = driveAbsolute || uncAbsolute;
-
-    std::wstring targetPath = exe;
-    if (!isAbsolute && !workDir.empty())
+    // 在本地解析候选名：先当前目录相对路径 / 绝对路径，再退到 PATH（按原名查，不补扩展名）。
+    // 命中时填 outPath、outIsDir 并返回 true；本地不存在返回 false。
+    auto resolveLocal = [&](const std::wstring& name,
+                            std::wstring& outPath, bool& outIsDir) -> bool
     {
-        targetPath = workDir + L"\\" + targetPath;
-    }
+        const bool driveAbsolute = name.size() >= 2 && name[1] == L':' &&
+            ((name[0] >= L'A' && name[0] <= L'Z') ||
+             (name[0] >= L'a' && name[0] <= L'z'));
+        const bool uncAbsolute = name.size() >= 2 &&
+            name[0] == L'\\' && name[1] == L'\\';
 
-    const DWORD attr = ::GetFileAttributesW(targetPath.c_str());
-    const bool exists = (attr != INVALID_FILE_ATTRIBUTES);
-    const bool isDirectory = exists && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        std::wstring candidate = name;
+        if (!driveAbsolute && !uncAbsolute && !workDir.empty())
+        {
+            candidate = workDir + L"\\" + name;
+        }
 
-    // 是目录 → 交回目录枚举，不当命令跑
-    if (isDirectory)
-    {
+        DWORD attr = ::GetFileAttributesW(candidate.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES)
+        {
+            outPath  = candidate;
+            outIsDir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            return true;
+        }
+
+        // PATH 兜底（可执行程序装在搜索路径里时）；文档一般不在 PATH，查到也照走文件流程。
+        wchar_t found[32768] = {};
+        if (::SearchPathW(nullptr, name.c_str(), nullptr, 32768, found, nullptr) > 0)
+        {
+            attr = ::GetFileAttributesW(found);
+            if (attr != INVALID_FILE_ATTRIBUTES)
+            {
+                outPath  = found;
+                outIsDir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                return true;
+            }
+        }
         return false;
-    }
+    };
 
-    if (exists)
+    // 打开一个已存在的本地文件：可执行 / 脚本直接运行（参数透传），
+    // 文档先走「打开方式」账本，没接管再按系统默认关联兜底。
+    auto openLocalFile = [&](const std::wstring& path, const std::wstring& args) -> bool
     {
-        const std::wstring extension = shell::ExtensionKeyForPath(targetPath);
+        const std::wstring extension = shell::ExtensionKeyForPath(path);
+        const wchar_t* argPtr = args.empty() ? nullptr : args.c_str();
 
-        // 可执行 / 脚本：直接运行，参数透传，工作目录 = 当前所在文件夹
         if (addressinput::IsExecutableExtension(extension))
         {
-            const wchar_t* args = parsed.arguments.empty()
-                                      ? nullptr : parsed.arguments.c_str();
-            HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", targetPath.c_str(),
-                                                args, workDir.c_str(), SW_SHOWNORMAL);
+            HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", path.c_str(),
+                                                argPtr, workDir.c_str(), SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(result) > 32)
             {
-                Logger::Info(L"地址栏运行程序：" + targetPath);
+                Logger::Info(L"地址栏运行程序：" + path);
                 settleOnCurrentFolder();
                 return true;
             }
-            Logger::Error(L"运行程序失败：" + targetPath);
+            Logger::Error(L"运行程序失败：" + path);
             markFailed();
             return true;
         }
 
-        // 文档：先走我们的「打开方式」账本（没设过会弹打开方式窗口），
-        // 没接管再按系统默认关联兜底。
-        if (TryOpenFileWithOurChoice(targetPath, extension))
+        if (TryOpenFileWithOurChoice(path, extension))
         {
             settleOnCurrentFolder();
             return true;
         }
-        if (shell::LaunchWithSystemDefault(m_hWnd, targetPath))
+        if (shell::LaunchWithSystemDefault(m_hWnd, path))
         {
             settleOnCurrentFolder();
             return true;
         }
-        Logger::Error(L"打开文档失败：" + targetPath);
+        Logger::Error(L"打开文档失败：" + path);
         markFailed();
         return true;
+    };
+
+    // ---------------- 纯网址：直接交默认浏览器 ----------------
+    if (parsed.kind == addressinput::Kind::Url)
+    {
+        return openUrl(parsed.url);
     }
 
-    // 不是磁盘上的文件：按命令交给系统，由它按 PATH 找可执行；参数透传，工作目录当前目录。
+    // ---- 歧义后缀（com/cc/pl/ai）：先复核本地有没有同名文件 / 目录，
+    //      命中走文件 / 目录，本地没有再当网址开浏览器 ----
+    if (parsed.kind == addressinput::Kind::Ambiguous)
+    {
+        std::wstring localPath;
+        bool localIsDir = false;
+        if (resolveLocal(parsed.executable, localPath, localIsDir))
+        {
+            if (localIsDir)
+            {
+                return false; // 是目录 → 交回目录枚举
+            }
+            return openLocalFile(localPath, parsed.arguments);
+        }
+        return openUrl(parsed.url);
+    }
+
+    // ---------------- 命令 / 文档 ----------------
+    std::wstring localPath;
+    bool localIsDir = false;
+    if (resolveLocal(parsed.executable, localPath, localIsDir))
+    {
+        if (localIsDir)
+        {
+            return false; // 是目录 → 交回目录枚举，不当命令跑
+        }
+        return openLocalFile(localPath, parsed.arguments);
+    }
+
+    // 本地没有：按命令交给系统，由它按 PATH 找可执行；参数透传，工作目录当前目录。
     const wchar_t* args = parsed.arguments.empty()
                               ? nullptr : parsed.arguments.c_str();
     HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", parsed.executable.c_str(),

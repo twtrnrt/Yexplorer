@@ -78,15 +78,22 @@ bool ContainsAny(const std::wstring& s, const std::wstring& chars)
 
 // 常见顶级域名（裸域名末段命中才算网址）。二级域名如 com.cn 末段是 cn，
 // 命中这里即可，不细分二级后缀。
-// 注意：这里不收同时是常见文件扩展名的后缀（如 ai/cc/pl），避免本地源码 / 文档
-// 被误判成网址抢走；com 虽是 DOS 可执行后缀，但现代 Windows 几乎不再产生 .com
-// 程序，而 .com 是主流网站后缀，故保留。
 const wchar_t* kTldWhitelist[] = {
     L"com", L"net", L"org", L"edu", L"gov", L"mil", L"int",
     L"cn", L"io", L"co", L"dev", L"app", L"xyz", L"info", L"biz",
-    L"tv", L"me", L"us", L"uk", L"de", L"jp", L"kr", L"fr",
-    L"ru", L"au", L"ca", L"in", L"nl", L"se", L"it",
+    L"cc", L"tv", L"me", L"us", L"uk", L"de", L"jp", L"kr", L"fr",
+    L"ru", L"au", L"ca", L"in", L"nl", L"se", L"it", L"pl", L"ai",
     L"top", L"vip", L"site", L"online", L"shop", L"club", L"wang"
+};
+
+// 与常见文件后缀撞车的域名后缀：既能当网址，本地也可能有同名程序 / 文档 / 源码。
+// 纯逻辑层标成 Ambiguous，主窗先复核本地是否存在，再决定开网址还是开文件。
+//   com —— DOS/Windows 可执行程序
+//   cc  —— C++ 源文件
+//   pl  —— Perl 脚本
+//   ai  —— Adobe Illustrator 文档
+const wchar_t* kAmbiguousExtensions[] = {
+    L"com", L"cc", L"pl", L"ai"
 };
 
 // 可执行 / 脚本后缀。命令首段带这些后缀时，明确按程序对待。
@@ -341,8 +348,22 @@ Result Parse(const std::wstring& input)
 
     if (LooksLikeDomain(out.raw))
     {
-        out.kind = Kind::Url;
         out.url = L"https://" + out.raw;
+
+        // 末段与常见文件后缀撞车（com/cc/pl/ai）：标成歧义，主窗先复核本地
+        // 是否存在同名文件 / 目录，命中走文件，命中不了才开网址。
+        const size_t dot = out.raw.rfind(L'.');
+        const std::wstring tld = ToLower(out.raw.substr(dot + 1));
+        if (InList(tld, kAmbiguousExtensions,
+                   sizeof(kAmbiguousExtensions) / sizeof(kAmbiguousExtensions[0])))
+        {
+            out.kind = Kind::Ambiguous;
+            out.executable = out.raw;
+        }
+        else
+        {
+            out.kind = Kind::Url;
+        }
         return out;
     }
 

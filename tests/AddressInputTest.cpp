@@ -59,6 +59,14 @@ void ExpectPath(const std::wstring& input)
     Check(r.kind == addressinput::Kind::Path, "expected Path");
 }
 
+void ExpectAmbiguous(const std::wstring& input, const std::wstring& expectUrl)
+{
+    const addressinput::Result r = addressinput::Parse(input);
+    Check(r.kind == addressinput::Kind::Ambiguous, "expected Ambiguous");
+    Check(r.url == expectUrl, "ambiguous url completed correctly");
+    Check(r.executable == input, "ambiguous candidate name kept");
+}
+
 // ---- 网址 ----
 void TestUrlSchemes()
 {
@@ -71,9 +79,18 @@ void TestUrlSchemes()
 void TestUrlAutoComplete()
 {
     ExpectUrl(L"www.example.com", L"https://www.example.com");
-    ExpectUrl(L"example.com", L"https://example.com");
     ExpectUrl(L"sub.example.co.jp", L"https://sub.example.co.jp");
     ExpectUrl(L"my-blog.dev", L"https://my-blog.dev");
+    ExpectUrl(L"example.net", L"https://example.net");
+}
+
+// ---- 歧义后缀：既是候选网址也是候选本地文件，主窗复核存在性 ----
+void TestAmbiguous()
+{
+    ExpectAmbiguous(L"example.com", L"https://example.com");
+    ExpectAmbiguous(L"source.cc", L"https://source.cc");
+    ExpectAmbiguous(L"script.pl", L"https://script.pl");
+    ExpectAmbiguous(L"art.ai", L"https://art.ai");
 }
 
 // ---- 命名空间 / 特殊路径：整条当路径 ----
@@ -102,11 +119,6 @@ void TestNotDomain()
     ExpectCommand(L"照片.jpg", L"照片.jpg");
     ExpectCommand(L"notes.txt", L"notes.txt");
 
-    // 与源码 / 文档后缀撞车的后缀已移出白名单：不当域名
-    ExpectCommand(L"source.cc", L"source.cc");
-    ExpectCommand(L"script.pl", L"script.pl");
-    ExpectCommand(L"art.ai", L"art.ai");
-
     // 末段不是白名单 TLD
     ExpectCommand(L"192.168.1.1", L"192.168.1.1");
     ExpectCommand(L"a.b.c", L"a.b.c");
@@ -118,6 +130,7 @@ int main()
 {
     TestUrlSchemes();
     TestUrlAutoComplete();
+    TestAmbiguous();
     TestNamespacePath();
     TestCommand();
     TestNotDomain();
