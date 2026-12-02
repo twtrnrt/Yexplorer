@@ -3953,6 +3953,85 @@ static int FindCommandIdByText(HMENU menu, const std::wstring& targetText)
     return -1;
 }
 
+// 多轮兜底调用 IContextMenu::InvokeCommand。
+//
+// 背景：实测 TortoiseSVN 的 TortoiseStub.dll（1.14.9, x64）这类老牌桥接扩展，
+// 只认老版 CMINVOKECOMMANDINFO 结构（小 cbSize）+ 命令偏移；传新版
+// CMINVOKECOMMANDINFOEX（块头更大、带 Unicode 标志）一律回 E_INVALIDARG
+// (0x80070057)，动词字符串也不被桥接层识别。
+// 为同时兼容「只认老结构的桥」和「认新结构的扩展」，按从基线到增强的顺序依次
+// 尝试，任一轮成功即返回 S_OK；全部失败返回最后一次 HRESULT。
+//   轮 1：老版结构 / ANSI / 命令偏移
+//   轮 2：老版结构 / ANSI / 规范动词
+//   轮 3：新版 EX 结构 / Unicode / 命令偏移
+//   轮 4：新版 EX 结构 / Unicode / 规范动词
+static HRESULT InvokeCommandFallback(IContextMenu* cm, const std::wstring& verb,
+                                     int offset, HWND owner)
+{
+    HRESULT lastHr = E_FAIL;
+
+    // 轮 1：老版结构 + ANSI 偏移（最广基线，桥接扩展认这个）
+    if (offset >= 0)
+    {
+        CMINVOKECOMMANDINFO old = {};
+        old.cbSize = sizeof(old);
+        old.hwnd   = owner;
+        old.nShow  = SW_SHOWNORMAL;
+        old.lpVerb = MAKEINTRESOURCEA(static_cast<UINT>(offset));
+        lastHr = cm->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&old));
+        if (SUCCEEDED(lastHr)) return lastHr;
+    }
+
+    // 轮 2：老版结构 + ANSI 动词
+    if (!verb.empty())
+    {
+        char verbAnsi[512] = {};
+        const int written = ::WideCharToMultiByte(CP_ACP, 0, verb.c_str(), -1,
+                                                   verbAnsi,
+                                                   static_cast<int>(sizeof(verbAnsi)),
+                                                   nullptr, nullptr);
+        if (written > 0)
+        {
+            CMINVOKECOMMANDINFO old = {};
+            old.cbSize = sizeof(old);
+            old.hwnd   = owner;
+            old.nShow  = SW_SHOWNORMAL;
+            old.lpVerb = verbAnsi;
+            lastHr = cm->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&old));
+            if (SUCCEEDED(lastHr)) return lastHr;
+        }
+    }
+
+    // 轮 3：新版 EX 结构 + Unicode 偏移
+    if (offset >= 0)
+    {
+        CMINVOKECOMMANDINFOEX ex = {};
+        ex.cbSize  = sizeof(ex);
+        ex.fMask   = CMIC_MASK_UNICODE;
+        ex.hwnd    = owner;
+        ex.nShow   = SW_SHOWNORMAL;
+        ex.lpVerb  = nullptr;
+        ex.lpVerbW = MAKEINTRESOURCEW(static_cast<UINT>(offset));
+        lastHr = cm->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&ex));
+        if (SUCCEEDED(lastHr)) return lastHr;
+    }
+
+    // 轮 4：新版 EX 结构 + Unicode 动词
+    if (!verb.empty())
+    {
+        CMINVOKECOMMANDINFOEX ex = {};
+        ex.cbSize  = sizeof(ex);
+        ex.fMask   = CMIC_MASK_UNICODE;
+        ex.hwnd    = owner;
+        ex.nShow   = SW_SHOWNORMAL;
+        ex.lpVerb  = nullptr;
+        ex.lpVerbW = const_cast<LPWSTR>(verb.c_str());
+        lastHr = cm->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&ex));
+    }
+
+    return lastHr;
+}
+
 bool InvokeShellHandler(const MenuInventoryItem& item,
                         const std::vector<std::wstring>& targetPaths,
                         const std::wstring& parentFolder,
@@ -4044,23 +4123,9 @@ bool InvokeShellHandler(const MenuInventoryItem& item,
             return false;
         }
 
-        const bool useVerb2 = !item.invoke.verb.empty();
-        CMINVOKECOMMANDINFOEX inv = {};
-        inv.cbSize = sizeof(inv);
-        inv.fMask = CMIC_MASK_UNICODE;
-        inv.hwnd = owner;
-        inv.nShow = SW_SHOWNORMAL;
-        if (useVerb2)
-        {
-            inv.lpVerb = nullptr;
-            inv.lpVerbW = const_cast<LPWSTR>(item.invoke.verb.c_str());
-        }
-        else
-        {
-            inv.lpVerb = MAKEINTRESOURCEA(static_cast<UINT>(item.invoke.commandOffset));
-            inv.lpVerbW = MAKEINTRESOURCEW(static_cast<UINT>(item.invoke.commandOffset));
-        }
-        const HRESULT hInv = cm2->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&inv));
+        // 多轮兜底：老结构偏移 → 老结构动词 → EX 偏移 → EX 动词
+        const HRESULT hInv = InvokeCommandFallback(cm2.Get(), item.invoke.verb,
+                                                    item.invoke.commandOffset, owner);
         ::DestroyMenu(m);
         outHr = hInv;
         if (FAILED(hInv) && error != nullptr)
@@ -4114,24 +4179,9 @@ bool InvokeShellHandler(const MenuInventoryItem& item,
 
     if (reinitOk)
     {
-        const bool useVerb = !item.invoke.verb.empty();
-        CMINVOKECOMMANDINFOEX invoke = {};
-        invoke.cbSize = sizeof(invoke);
-        invoke.fMask = CMIC_MASK_UNICODE;
-        invoke.hwnd = owner;
-        invoke.nShow = SW_SHOWNORMAL;
-        if (useVerb)
-        {
-            invoke.lpVerb = nullptr;
-            invoke.lpVerbW = const_cast<LPWSTR>(item.invoke.verb.c_str());
-        }
-        else
-        {
-            invoke.lpVerb = MAKEINTRESOURCEA(static_cast<UINT>(matchedOffset));
-            invoke.lpVerbW = MAKEINTRESOURCEW(static_cast<UINT>(matchedOffset));
-        }
-
-        hr = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&invoke));
+        // 多轮兜底：老结构偏移 → 老结构动词 → EX 偏移 → EX 动词
+        hr = InvokeCommandFallback(contextMenu.Get(), item.invoke.verb,
+                                   matchedOffset, owner);
         if (menuRep != nullptr) ::DestroyMenu(menuRep);
 
         if (SUCCEEDED(hr)) return true;
