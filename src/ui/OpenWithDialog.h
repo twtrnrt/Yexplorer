@@ -65,7 +65,7 @@ public:
     // 显示窗口。
     //   extension：".txt" 这种（无扩展名的传 "(无扩展名)"）
     //   firstTime：是否首次询问（只影响标题文案）；账本有无条目由内部按配置判定
-    //   filePath：本次要打开的文件（空串 = 管理入口，不打开文件）
+    //   filePath：本次要打开的文件（空串仅作兜底保护，正常各入口都会带上）
     //   preferSelf：候选列表里要不要加「Yexplorer（本程序）」（压缩包双击时 true）
     void ShowModal(const std::wstring& extension,
                    bool firstTime,
@@ -111,6 +111,11 @@ private:
     void OnRemoveAt(int index);
     void OnButtonClick(int buttonIndex);
 
+    // 列表控件子类：鼠标移动 / 离开时刷新悬停行（行尾 X、悬停底色靠它）
+    static LRESULT CALLBACK ListSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    void UpdateHoverRow(int listClientY);
+    void ClearHoverRow();
+
     // 按钮序号（自绘按钮，按下标分派）
     //   左边一组管"列表内容"：添加程序 / 恢复默认
     //   右边一组管"这次打开"：始终 / 仅一次
@@ -134,7 +139,7 @@ private:
     shell::IconCache* m_icons = nullptr;
 
     std::wstring        m_extension;
-    std::wstring        m_filePath;        // 本次要打开的文件（空 = 管理入口）
+    std::wstring        m_filePath;        // 本次要打开的文件（空 = 兜底保护，不开）
     bool                m_firstTime = false;
 
     Action              m_action = Action::Close;   // 用户最终选择
@@ -160,7 +165,9 @@ private:
     int  m_hotButton   = -1;     // 鼠标悬停在哪个按钮
     int  m_pressedButton = -1;   // 正被按下的按钮
 
-    int  m_hoverRow = -1;        // 鼠标悬停在哪一行（决定 X 是否显示）
+    int  m_hoverRow = -1;        // 鼠标悬停在哪一行（决定 X 是否显示、悬停底色）
+
+    WNDPROC m_oldListProc = nullptr;   // 列表控件原来的窗口过程（子类化前保存）
 
     HFONT m_font = nullptr;
 

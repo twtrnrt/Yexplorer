@@ -72,9 +72,12 @@ int CustomWindow::Scale(int value) const
     return ::MulDiv(value, dpi, 96);
 }
 
-void CustomWindow::RunModalLoop(HWND owner, HWND focusAfterShow)
+void CustomWindow::RunModalLoop(HWND owner, HWND focusAfterShow, bool disableOwner)
 {
-    ::EnableWindow(owner, FALSE);
+    if (disableOwner)
+    {
+        ::EnableWindow(owner, FALSE);
+    }
     ::ShowWindow(m_hWnd, SW_SHOW);
     ::UpdateWindow(m_hWnd);
 
@@ -103,6 +106,9 @@ void CustomWindow::RunModalLoop(HWND owner, HWND focusAfterShow)
         }
     }
 
-    ::EnableWindow(owner, TRUE);
-    ::SetForegroundWindow(owner);
+    if (disableOwner)
+    {
+        ::EnableWindow(owner, TRUE);
+        ::SetForegroundWindow(owner);
+    }
 }

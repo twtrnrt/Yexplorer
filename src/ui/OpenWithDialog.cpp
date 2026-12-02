@@ -39,15 +39,15 @@ const wchar_t* const kClassName = L"FileExplorerOpenWithDialog";
 const int kControlIdList = 2001;
 
 // 窗口客户区尺寸（逻辑像素）
-const int kDialogWidth  = 620;
+const int kDialogWidth  = 460;
 const int kDialogHeight = 420;
 
 const int kHintHeight   = 22;   // 列表上方那一行说明字
 const int kPadding      = 14;
 const int kButtonHeight = 28;
 
-// 列表外面那圈 1px 浅灰框
-const int kFrameInset   = 1;    // 列表控件往里缩 1 像素，别把框线盖住
+// 列表控件相对面板内缩 1 像素
+const int kFrameInset   = 1;
 
 // 列表行高（逻辑像素）：24px 图标 + 上下留白
 const int kRowHeight = 36;
@@ -60,6 +60,7 @@ const int kDefaultTagWidth  = 56;
 const COLORREF kRowLineColor        = RGB(232, 235, 239);
 const COLORREF kRowSelectedColor   = RGB(232, 240, 254);   // 选中行的浅蓝底
 const COLORREF kRowSelectedLine    = RGB(196, 214, 244);
+const COLORREF kRowHoverColor      = RGB(242, 245, 249);   // 悬停未选中行的浅灰底
 const COLORREF kRowDefaultColor    = RGB(233, 239, 247);   // 默认行：比选中略深一点的底
 const COLORREF kRowTextColor        = RGB(31, 35, 40);
 const COLORREF kRowDimmedText       = RGB(150, 150, 150);   // 已卸载的行标灰
@@ -186,6 +187,33 @@ void OpenWithDialog::ShowModal(const std::wstring& extension,
         // 首次：拉一次系统候选落进账本快照
         RefreshCandidatesFromSystem();
         ProbeAll();
+
+        // 账本还没默认：把系统当前默认程序记为账本默认，并选中那一行。
+        // 不单独存一份"系统默认"快照——账本默认就是它。
+        if (m_entry.defaultKey.empty())
+        {
+            core::OpenWithItem sysDefault;
+            if (shell::QuerySystemDefault(m_extension, sysDefault))
+            {
+                const std::wstring sysKey = core::OpenWithKey(sysDefault);
+
+                for (size_t i = 0; i < m_entry.items.size(); ++i)
+                {
+                    const core::OpenWithItem& item = m_entry.items[i];
+                    const bool sameKey = (core::OpenWithKey(item) == sysKey);
+                    const bool sameProgId = (!sysDefault.progId.empty() &&
+                                             item.progId == sysDefault.progId);
+
+                    if (sameKey || sameProgId)
+                    {
+                        m_entry.defaultKey = core::OpenWithKey(item);
+                        m_selectedIndex   = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+        }
+
         SaveNow();
     }
     else
@@ -203,7 +231,8 @@ void OpenWithDialog::ShowModal(const std::wstring& extension,
     ReloadList();
 
     // ---- 模态循环（显示后把焦点给列表，键盘可以直接上下选）----
-    RunModalLoop(m_hOwner, m_hList);
+    // 不禁用主窗：弹窗按浮层处理，点到主窗 / 窗外失焦即自动关闭
+    RunModalLoop(m_hOwner, m_hList, false);
 
     Logger::Info(L"打开方式窗口关闭：扩展名=" + m_extension + L"，程序 " +
                  std::to_wstring(m_entry.items.size()) + L" 个，默认=" +
@@ -333,6 +362,12 @@ void OpenWithDialog::CreateControls()
         column.pszText = const_cast<LPWSTR>(L"程序");
         column.cx      = Scale(320);
         ::SendMessageW(m_hList, LVM_INSERTCOLUMNW, 0, reinterpret_cast<LPARAM>(&column));
+
+        // 子类化列表：鼠标在列表上移动 / 离开时，消息不会自动到父窗，
+        // 这里接管这两条消息来刷新悬停行（否则行尾 X 和悬停底色出不来）
+        m_oldListProc = reinterpret_cast<WNDPROC>(
+            ::SetWindowLongPtrW(m_hList, GWLP_WNDPROC,
+                                reinterpret_cast<LONG_PTR>(&OpenWithDialog::ListSubclassProc)));
     }
 }
 
@@ -377,7 +412,8 @@ void OpenWithDialog::Layout()
                  m_listRect.bottom - m_listRect.top,
                  TRUE);
 
-    // 程序名列吃满剩余宽度（默认标记和 X 在行内自绘，不占 ListView 列）
+    // 程序名列吃满整个列表宽度（默认标记和 X 在行内自绘，不占 ListView 列，
+    // 右侧不再留出一段高亮不到的空白）；仅竖向滚动条要让宽
     const int listWidth  = m_listRect.right - m_listRect.left;
     const int listHeight = m_listRect.bottom - m_listRect.top;
 
@@ -385,7 +421,7 @@ void OpenWithDialog::Layout()
     const bool needScrollBar = (rowCount * Scale(kRowHeight)) > (listHeight - Scale(2));
     const int scrollWidth = needScrollBar ? ::GetSystemMetrics(SM_CXVSCROLL) : 0;
 
-    const int nameWidth = listWidth - scrollWidth - Scale(kXColumnWidth) - Scale(kDefaultTagWidth);
+    const int nameWidth = listWidth - scrollWidth;
     ::SendMessageW(m_hList, LVM_SETCOLUMNWIDTH, 0, std::max(Scale(160), nameWidth));
 
     // ---- 按钮：左边一组（添加程序 / 恢复默认）靠左，右边一组（始终 / 仅一次）靠右 ----
@@ -431,6 +467,73 @@ RECT OpenWithDialog::XRectForRow(const RECT& rowRect) const
     RECT rect = rowRect;
     rect.left = rect.right - Scale(kXColumnWidth);
     return rect;
+}
+
+// ============================================================================
+// 列表控件子类：把鼠标移动 / 离开转发回对话框刷新悬停行
+// ============================================================================
+
+LRESULT CALLBACK OpenWithDialog::ListSubclassProc(HWND hWnd, UINT msg,
+                                                   WPARAM wParam, LPARAM lParam)
+{
+    HWND parent = ::GetParent(hWnd);
+    auto* self = reinterpret_cast<OpenWithDialog*>(
+        ::GetWindowLongPtrW(parent, GWLP_USERDATA));
+
+    if (self != nullptr)
+    {
+        if (msg == WM_MOUSEMOVE)
+        {
+            self->UpdateHoverRow(GET_Y_LPARAM(lParam));
+
+            // 跟踪离开：鼠标移出列表时清掉悬停行
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize    = sizeof(tme);
+            tme.dwFlags   = TME_LEAVE;
+            tme.hwndTrack = hWnd;
+            ::TrackMouseEvent(&tme);
+        }
+        else if (msg == WM_MOUSELEAVE)
+        {
+            self->ClearHoverRow();
+        }
+    }
+
+    if (self != nullptr && self->m_oldListProc != nullptr)
+    {
+        return ::CallWindowProcW(self->m_oldListProc, hWnd, msg, wParam, lParam);
+    }
+
+    return ::DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+void OpenWithDialog::UpdateHoverRow(int listClientY)
+{
+    int hover = -1;
+
+    if (listClientY >= 0)
+    {
+        const int row = listClientY / Scale(kRowHeight);
+        if (row >= 0 && row < static_cast<int>(m_entry.items.size()))
+        {
+            hover = row;
+        }
+    }
+
+    if (hover != m_hoverRow)
+    {
+        m_hoverRow = hover;
+        ::InvalidateRect(m_hList, nullptr, FALSE);
+    }
+}
+
+void OpenWithDialog::ClearHoverRow()
+{
+    if (m_hoverRow != -1)
+    {
+        m_hoverRow = -1;
+        ::InvalidateRect(m_hList, nullptr, FALSE);
+    }
 }
 
 // ============================================================================
@@ -499,7 +602,8 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
     const bool dimmed = (item.alive == 0);   // 已卸载的行整体标灰
     const bool isDefault = (index == DefaultIndex());
 
-    // ---- 底色：选中浅蓝；否则默认行略深一点；普通行与面板同色，不出现白块 ----
+    // ---- 底色：选中浅蓝；否则默认行略深；悬停未选中行浅灰；普通行与面板同色 ----
+    const bool hovered = (m_hoverRow == index);
     COLORREF face = RGB(248, 248, 248);
     if (selected)
     {
@@ -508,6 +612,10 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
     else if (isDefault)
     {
         face = kRowDefaultColor;
+    }
+    else if (hovered)
+    {
+        face = kRowHoverColor;
     }
 
     HBRUSH background = ::CreateSolidBrush(face);
@@ -587,15 +695,11 @@ void OpenWithDialog::DrawFlatButton(HDC dc, int index)
         return;
     }
 
-    // 始终 / 仅一次：没有选中行时置灰不可点。
-    // 管理入口（没有本次文件）下「仅一次」也置灰：没有文件可只打开一次；
-    // 「始终」仍可点，作用只是把选中项存为默认。
-    const bool manageMode = m_filePath.empty();
+    // 始终 / 仅一次：没有选中行时置灰不可点。所有入口同一套，没有"管理模式"特例。
     const bool hasSelection = (m_selectedIndex >= 0 &&
                                m_selectedIndex < static_cast<int>(m_entry.items.size()));
     const bool actionButton = (index == ButtonAlways || index == ButtonOnce);
-    const bool onceDisabled = (index == ButtonOnce) && manageMode;
-    const bool enabled = (!actionButton || (hasSelection && !onceDisabled));
+    const bool enabled = (!actionButton || hasSelection);
 
     const wchar_t* texts[ButtonCount] = {
         L"添加程序…", L"恢复默认", L"始终", L"仅一次",
@@ -863,11 +967,9 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
         {
             const NMITEMACTIVATE* activate = reinterpret_cast<const NMITEMACTIVATE*>(lParam);
 
-            // 双击一行 = 仅一次：用这个程序打开本次文件，不记默认；
-            // 管理入口没有本次文件，双击只选中，不触发打开
+            // 双击一行 = 仅一次：用这个程序打开本次文件，不记默认；所有入口同一套
             if (activate->iItem >= 0 &&
-                activate->iItem < static_cast<int>(m_entry.items.size()) &&
-                !m_filePath.empty())
+                activate->iItem < static_cast<int>(m_entry.items.size()))
             {
                 m_selectedIndex = activate->iItem;
                 m_action = Action::Once;
@@ -1029,6 +1131,14 @@ void OpenWithDialog::ReloadList()
     if (m_selectedIndex >= static_cast<int>(m_entry.items.size()))
     {
         m_selectedIndex = -1;
+    }
+
+    // 把当前选中行同步到列表控件（首次默认行、添加程序后都靠这里反映蓝底）
+    if (m_selectedIndex >= 0)
+    {
+        ListView_SetItemState(m_hList, m_selectedIndex,
+                              LVIS_SELECTED | LVIS_FOCUSED,
+                              LVIS_SELECTED | LVIS_FOCUSED);
     }
 
     ::SendMessageW(m_hList, WM_SETREDRAW, TRUE, 0);
@@ -1238,12 +1348,6 @@ void OpenWithDialog::OnButtonClick(int buttonIndex)
 
     case ButtonOnce:
     {
-        // 管理入口没有本次文件：「仅一次」不可用（按钮已置灰，这里再拦一道）
-        if (m_filePath.empty())
-        {
-            return;
-        }
-
         if (m_selectedIndex < 0 ||
             m_selectedIndex >= static_cast<int>(m_entry.items.size()))
         {

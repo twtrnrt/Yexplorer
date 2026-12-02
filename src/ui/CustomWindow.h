@@ -51,7 +51,8 @@ protected:
     // 模态循环：禁用 owner → 显示本窗口 → GetMessage/IsDialogMessage 循环 →
     // 窗口销毁后恢复 owner。focusAfterShow 非空时显示后把焦点给它
     // （「打开方式」窗口要直接用键盘操作列表）。
-    void RunModalLoop(HWND owner, HWND focusAfterShow = nullptr);
+    // disableOwner=false 时不禁用 owner：弹窗做成浮层，点到 owner / 窗外失焦即关闭。
+    void RunModalLoop(HWND owner, HWND focusAfterShow = nullptr, bool disableOwner = true);
 
     HWND m_hWnd      = nullptr;   // 派生类直接用它（各窗口原来就有这个成员）
     HWND m_dpiSource = nullptr;   // Scale 在窗口创建前的参考窗口

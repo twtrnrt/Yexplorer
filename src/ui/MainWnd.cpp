@@ -2215,12 +2215,13 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
     }
     case kCommandOpenWithManage:
     {
-        // 「添加或管理程序…」：纯管理入口，不带本次文件——
-        // 窗口里「仅一次」不可用，「始终」只把选中项存为默认，不打开文件。
+        // 「添加或管理程序…」：和首次打开同一套界面 / 账本逻辑，同样带上本次选中文件，
+        // 双击 / 仅一次打开它，始终记默认并打开。
         std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
         if (!selected.empty())
         {
-            ShowOpenWithSettings(shell::ExtensionKeyForPath(selected.front()), false);
+            ShowOpenWithSettings(shell::ExtensionKeyForPath(selected.front()), false,
+                                 selected.front());
         }
         return true;
     }
@@ -6993,7 +6994,7 @@ void MainWindow::ShowOpenWithSettings(const std::wstring& extension, bool firstT
 
     const auto action = dialog.UserAction();
 
-    // 关闭：不打开；管理入口没有本次文件：只保存默认，不开文件
+    // 关闭：不打开；没传本次文件（兜底保护）也不开
     if (action == ui::OpenWithDialog::Action::Close || filePath.empty())
     {
         return;
@@ -7198,7 +7199,7 @@ bool MainWindow::TryOpenFileWithOurChoice(const std::wstring& filePath,
         if (::MessageBoxW(m_hWnd, message.c_str(), L"打开方式",
                           MB_OKCANCEL | MB_ICONWARNING) == IDOK)
         {
-            ShowOpenWithSettings(extension, false);
+            ShowOpenWithSettings(extension, false, filePath);
         }
         return true;
     }
