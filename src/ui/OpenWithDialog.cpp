@@ -61,12 +61,12 @@ const COLORREF kRowLineColor        = RGB(232, 235, 239);
 const COLORREF kRowSelectedColor   = RGB(232, 240, 254);   // 选中行的浅蓝底
 const COLORREF kRowSelectedLine    = RGB(196, 214, 244);
 const COLORREF kRowHoverColor      = RGB(242, 245, 249);   // 悬停未选中行的浅灰底
-const COLORREF kRowDefaultColor    = RGB(233, 239, 247);   // 默认行：比选中略深一点的底
 const COLORREF kRowTextColor        = RGB(31, 35, 40);
 const COLORREF kRowDimmedText       = RGB(150, 150, 150);   // 已卸载的行标灰
 const COLORREF kDefaultTagColor     = RGB(47, 111, 208);    // 「默认」文字蓝
 const COLORREF kXColor             = RGB(120, 125, 132);
 const COLORREF kXHotColor          = RGB(60, 64, 70);
+const COLORREF kXHotBg             = RGB(228, 231, 236);   // 悬停在 X 上时，X 位置的高亮块底
 
 // 底部提示文字灰
 const COLORREF kHintTextColor = RGB(96, 103, 111);
@@ -484,7 +484,7 @@ LRESULT CALLBACK OpenWithDialog::ListSubclassProc(HWND hWnd, UINT msg,
     {
         if (msg == WM_MOUSEMOVE)
         {
-            self->UpdateHoverRow(GET_Y_LPARAM(lParam));
+            self->UpdateHoverRow(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
 
             // 跟踪离开：鼠标移出列表时清掉悬停行
             TRACKMOUSEEVENT tme = {};
@@ -507,31 +507,45 @@ LRESULT CALLBACK OpenWithDialog::ListSubclassProc(HWND hWnd, UINT msg,
     return ::DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-void OpenWithDialog::UpdateHoverRow(int listClientY)
+void OpenWithDialog::UpdateHoverRow(int clientX, int clientY)
 {
     int hover = -1;
+    int hoverX = -1;
 
-    if (listClientY >= 0)
+    if (clientY >= 0)
     {
-        const int row = listClientY / Scale(kRowHeight);
+        const int row = clientY / Scale(kRowHeight);
         if (row >= 0 && row < static_cast<int>(m_entry.items.size()))
         {
             hover = row;
+
+            // 取这一行的客户区矩形，判断鼠标是否落在行尾 X 命中区
+            RECT rowRect = {};
+            ::SendMessageW(m_hList, LVM_GETITEMRECT, static_cast<WPARAM>(row),
+                           reinterpret_cast<LPARAM>(&rowRect));
+            const POINT pt = { clientX, clientY };
+            const RECT xRect = XRectForRow(rowRect);
+            if (::PtInRect(&xRect, pt))
+            {
+                hoverX = row;
+            }
         }
     }
 
-    if (hover != m_hoverRow)
+    if (hover != m_hoverRow || hoverX != m_hoverX)
     {
         m_hoverRow = hover;
+        m_hoverX   = hoverX;
         ::InvalidateRect(m_hList, nullptr, FALSE);
     }
 }
 
 void OpenWithDialog::ClearHoverRow()
 {
-    if (m_hoverRow != -1)
+    if (m_hoverRow != -1 || m_hoverX != -1)
     {
         m_hoverRow = -1;
+        m_hoverX   = -1;
         ::InvalidateRect(m_hList, nullptr, FALSE);
     }
 }
@@ -602,16 +616,13 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
     const bool dimmed = (item.alive == 0);   // 已卸载的行整体标灰
     const bool isDefault = (index == DefaultIndex());
 
-    // ---- 底色：选中浅蓝；否则默认行略深；悬停未选中行浅灰；普通行与面板同色 ----
+    // ---- 底色：选中浅蓝；悬停未选中行浅灰；普通行与面板同色。
+    //      默认行不再单独铺底，只靠蓝色「默认」二字标识。 ----
     const bool hovered = (m_hoverRow == index);
     COLORREF face = RGB(248, 248, 248);
     if (selected)
     {
         face = kRowSelectedColor;
-    }
-    else if (isDefault)
-    {
-        face = kRowDefaultColor;
     }
     else if (hovered)
     {
@@ -669,20 +680,40 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
                     DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
 
-    // ---- 行尾 X：悬停该行才显示 ----
+    // ---- 行尾 X：悬停该行才显示；落在 X 上时给一块高亮底、叉变深色 ----
     if (m_hoverRow == index)
     {
         RECT xRect = XRectForRow(rowRect);
         const int cx = (xRect.left + xRect.right) / 2;
         const int cy = (xRect.top + xRect.bottom) / 2;
-        const int len = Scale(6);
+        const bool onX = (m_hoverX == index);
 
-        HPEN xPen = ::CreatePen(PS_SOLID, 1, kXHotColor);
-        ::SelectObject(dc, xPen);
+        if (onX)
+        {
+            // 内缩出一块圆角高亮底，提示鼠标正停在关闭按钮上
+            RECT hotRect = xRect;
+            hotRect.left   += Scale(6);
+            hotRect.right  -= Scale(6);
+            hotRect.top     += Scale(6);
+            hotRect.bottom -= Scale(6);
+            HRGN hotRgn = ::CreateRoundRectRgn(hotRect.left, hotRect.top,
+                                                hotRect.right + 1, hotRect.bottom + 1,
+                                                Scale(6), Scale(6));
+            HBRUSH hotBrush = ::CreateSolidBrush(kXHotBg);
+            ::FillRgn(dc, hotRgn, hotBrush);
+            ::DeleteObject(hotBrush);
+            ::DeleteObject(hotRgn);
+        }
+
+        // 固定见方的叉：四条臂等长，端点相对中心严格对称，避免一长一短
+        const int len = Scale(14) / 2;
+        const HPEN xPen = ::CreatePen(PS_SOLID, 1, onX ? kXHotColor : kXColor);
+        const HGDIOBJ oldPenX = ::SelectObject(dc, xPen);
         ::MoveToEx(dc, cx - len, cy - len, nullptr);
         ::LineTo(dc, cx + len, cy + len);
         ::MoveToEx(dc, cx + len, cy - len, nullptr);
         ::LineTo(dc, cx - len, cy + len);
+        ::SelectObject(dc, oldPenX);
         ::DeleteObject(xPen);
     }
 }
@@ -792,7 +823,7 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
             }
         }
 
-        // 悬停行（决定行尾 X 是否显示）
+        // 悬停行（决定行尾 X 是否显示）。X 命中区由列表子类精确判定，这里不置 X 高亮。
         int hoverRow = -1;
         if (m_hList != nullptr && ::PtInRect(&m_listRect, POINT{x, y}))
         {
@@ -809,11 +840,12 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
             }
         }
 
-        bool changed = (hot != m_hotButton) || (hoverRow != m_hoverRow);
+        bool changed = (hot != m_hotButton) || (hoverRow != m_hoverRow) || (-1 != m_hoverX);
         if (changed)
         {
             m_hotButton = hot;
-            m_hoverRow = hoverRow;
+            m_hoverRow  = hoverRow;
+            m_hoverX    = -1;
             ::InvalidateRect(m_hWnd, nullptr, FALSE);
         }
 
@@ -829,6 +861,7 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_MOUSELEAVE:
         m_hotButton = -1;
         m_hoverRow = -1;
+        m_hoverX    = -1;
         ::InvalidateRect(m_hWnd, nullptr, FALSE);
         return 0;
 
@@ -1080,6 +1113,10 @@ void OpenWithDialog::ReloadList()
     }
 
     ::SendMessageW(m_hList, WM_SETREDRAW, FALSE, 0);
+
+    // 列表重建后旧悬停下标作废，复位，避免高亮 / X 挂到错位的新行上
+    m_hoverRow = -1;
+    m_hoverX   = -1;
 
     ListView_DeleteAllItems(m_hList);
 

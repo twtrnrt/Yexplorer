@@ -113,7 +113,7 @@ private:
 
     // 列表控件子类：鼠标移动 / 离开时刷新悬停行（行尾 X、悬停底色靠它）
     static LRESULT CALLBACK ListSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-    void UpdateHoverRow(int listClientY);
+    void UpdateHoverRow(int clientX, int clientY);
     void ClearHoverRow();
 
     // 按钮序号（自绘按钮，按下标分派）
@@ -166,6 +166,7 @@ private:
     int  m_pressedButton = -1;   // 正被按下的按钮
 
     int  m_hoverRow = -1;        // 鼠标悬停在哪一行（决定 X 是否显示、悬停底色）
+    int  m_hoverX   = -1;        // 鼠标悬停在哪一行的行尾 X 上（决定 X 高亮块与深色）
 
     WNDPROC m_oldListProc = nullptr;   // 列表控件原来的窗口过程（子类化前保存）
 
