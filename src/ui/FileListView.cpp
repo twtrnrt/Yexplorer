@@ -64,6 +64,9 @@ static const UINT kMsgFinishTileRename = WM_APP + 101;
 // 控件建编辑框是在 LVN_BEGINLABELEDIT 返回之后，此刻拿不到句柄，所以排到队列后面再做。
 static const UINT kMsgSelectMainName = WM_APP + 102;
 
+// 延迟改名定时器的 ID（点中已选中同一项后，等一个双击时间再进改名）
+static const UINT_PTR kRenamePendingTimer = 1;
+
 // 单行改名框（小图标 / 列表）的宽度 = 文字实际宽 + 这个值。
 // 里面包含：左右内边距各 3px、边框与光标位置约 5px，再按用户要求向右多留 9px。
 static const int kRenameEditExtraWidth = 17;
@@ -254,6 +257,12 @@ static bool IsShortcutPath(const std::wstring& fullPath)
 
 FileListView::~FileListView()
 {
+    if (m_hWnd != nullptr)
+    {
+        ::KillTimer(m_hWnd, kRenamePendingTimer);
+    }
+    m_pendingRenameItem = -1;
+
     if (m_hFont != nullptr)
     {
         ::DeleteObject(m_hFont);
@@ -371,6 +380,10 @@ void FileListView::SetViewMode(ViewMode mode)
     {
         return;
     }
+
+    // 切视图时丢掉还挂着的延迟改名，避免旧视图的下标挂到新布局上
+    ::KillTimer(m_hWnd, kRenamePendingTimer);
+    m_pendingRenameItem = -1;
 
     m_viewMode = mode;
 
@@ -1212,6 +1225,10 @@ void FileListView::SetResult(std::shared_ptr<shell::EnumerateResult> result)
         FinishTileRename(false);
     }
 
+    // 同样丢掉还挂着的延迟改名定时器，旧行号在新数据里不再有效
+    ::KillTimer(m_hWnd, kRenamePendingTimer);
+    m_pendingRenameItem = -1;
+
     // 刷新前先记住"用户看到的状态"：选中了哪些、滚动到哪一行。
     // 按完整路径记，同名文件（不同扩展名 / 副本重名）不会认错。
     std::vector<std::wstring> selectedPaths;
@@ -1943,6 +1960,10 @@ void FileListView::BeginRenameSelected()
         return;
     }
 
+    // 已经进入改名：清掉挂起的延迟改名定时器，别让它稍后又触发一次
+    ::KillTimer(m_hWnd, kRenamePendingTimer);
+    m_pendingRenameItem = -1;
+
     int selectedIndex = ListView_GetNextItem(m_hWnd, -1, LVNI_SELECTED);
     if (selectedIndex < 0 || selectedIndex >= static_cast<int>(m_result->entries.size()))
     {
@@ -2454,6 +2475,22 @@ LRESULT CALLBACK FileListView::ListViewSubclassProc(HWND hWnd, UINT msg, WPARAM 
             return 0;
         }
     }
+    else if (msg == WM_TIMER && self != nullptr && wParam == kRenamePendingTimer)
+    {
+        // 延迟改名定时器到点：双击时间窗口内没有再来双击，才真正进改名
+        ::KillTimer(hWnd, kRenamePendingTimer);
+        const int pending = self->m_pendingRenameItem;
+        self->m_pendingRenameItem = -1;
+
+        // 超时期间选中被改掉、或项已经不在了：就不进改名
+        if (self->m_result != nullptr &&
+            pending >= 0 && pending < static_cast<int>(self->m_result->entries.size()) &&
+            (ListView_GetItemState(hWnd, pending, LVIS_SELECTED) & LVIS_SELECTED) != 0)
+        {
+            self->BeginRenameSelected();
+        }
+        return 0;
+    }
     else if (msg == WM_NCDESTROY)
     {
         // 窗口要销毁了，把子类化摘掉（否则回调里还拿着已经释放的 this）
@@ -2783,6 +2820,13 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
     // --------------------------------------------------------------
     case NM_DBLCLK:
     {
+        // 双击就是打开：先取消可能挂起的改名定时器，别让延迟改名框抢在打开前面弹出来
+        if (m_pendingRenameItem != -1)
+        {
+            ::KillTimer(m_hWnd, kRenamePendingTimer);
+            m_pendingRenameItem = -1;
+        }
+
         // 用"鼠标命中的那一项"而不是"当前选中项"：
         // 按住 Ctrl 点第一下会把这个项取消选中，等第二下触发双击时已经没有
         // 选中项了，靠选中项取会什么都打不开。
@@ -2839,14 +2883,22 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                 if (singleSelectedHere && m_lastClickItem == hitIndex &&
                     (now - m_lastClickTick) > static_cast<ULONGLONG>(::GetDoubleClickTime()))
                 {
-                    // 隔了比双击时间更长：这是"又点了一下已经选中的项"，进改名
+                    // 又点了一下已经选中的项：不立刻进改名，先挂一个双击时长的定时器。
+                    // 这段时间内若来双击（NM_DBLCLK 打开）会取消定时器；超时才真正进改名，
+                    // 避免停顿后再双击时，第一下就把改名框带出来。
                     m_lastClickItem = -1;
                     m_lastClickTick = 0;
-                    BeginRenameSelected();
+                    m_pendingRenameItem = hitIndex;
+                    ::SetTimer(m_hWnd, kRenamePendingTimer, ::GetDoubleClickTime(), nullptr);
                 }
                 else
                 {
-                    // 记下来，等下一次点击时拿来算间隔
+                    // 点到别的项 / 还是快速两下：取消可能挂起的改名，重新记这次点击
+                    if (m_pendingRenameItem != -1)
+                    {
+                        ::KillTimer(m_hWnd, kRenamePendingTimer);
+                        m_pendingRenameItem = -1;
+                    }
                     m_lastClickItem = hitIndex;
                     m_lastClickTick = now;
                 }
@@ -2855,6 +2907,12 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
             {
                 m_lastClickItem = -1;
                 m_lastClickTick = 0;
+
+                if (m_pendingRenameItem != -1)
+                {
+                    ::KillTimer(m_hWnd, kRenamePendingTimer);
+                    m_pendingRenameItem = -1;
+                }
             }
         }
         return 0;

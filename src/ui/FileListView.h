@@ -392,6 +392,10 @@ private:
     int                       m_lastClickItem = -1;
     ULONGLONG                 m_lastClickTick = 0;
 
+    // 已挂起、等待进改名的项：点中已选中同一项后先挂一个双击时长的定时器，
+    // 这段时间内若来双击（打开）就取消；超时才真正进改名，避免双击第一下误触改名。
+    int                       m_pendingRenameItem = -1;
+
     // 当前视图模式（默认详细信息，和资源管理器打开普通文件夹时一致）
     ViewMode                  m_viewMode = ViewMode::Details;
 };
