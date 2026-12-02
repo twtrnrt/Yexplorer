@@ -8708,66 +8708,22 @@ void MainWindow::DoNewFolder()
     }
 }
 
-// ----------------------------------------------------------------------------
-// 判断是不是要在「此电脑」里隐藏的第三方消费级网盘（百度 / WPS / 夸克 /
-// 阿里 / 迅雷 / 115 / 天翼 / 微云…）。
-//
-// 只按显示名或解析名里的产品关键字做大小写不敏感子串匹配；正常的 SMB
-// 共享映射盘名字不含这些关键字，会保留在「网络位置」组。认不出来的不
-// 强行隐藏，避免误删正常项。
-// ----------------------------------------------------------------------------
-static bool IsHiddenCloudDrive(const shell::ShellEntry& entry)
-{
-    static const wchar_t* kCloudKeywords[] =
-    {
-        // 百度（含网盘客户端与同步盘 BaiduSyncdisk）
-        L"百度网盘",   L"baidunetdisk", L"baiduyun", L"baidusyncdisk",
-        // WPS
-        L"wps网盘",    L"wps云盘",      L"wpscloud",  L"kingsoftdrive",
-        // 夸克
-        L"夸克网盘",   L"quark",        L"quarkdrive",
-        // 阿里
-        L"阿里云盘",   L"aliyundrive",   L"alibabadrive", L"aliclouddrive",
-        // 迅雷
-        L"迅雷云盘",   L"xunlei",       L"thunderdrive",
-        // 115
-        L"115网盘",   L"115cloud",     L"115drive",
-        // 天翼
-        L"天翼云盘",   L"天翼云",        L"eclouddrive",
-        // 微云
-        L"微云",       L"weiyun",        L"weiyundrive",
-        // 移动云盘
-        L"和彩云",     L"中国移动云盘",
-    };
-
-    for (const wchar_t* keyword : kCloudKeywords)
-    {
-        // StrStrIW：大小写不敏感的宽字符子串查找（shlwapi）
-        if (::StrStrIW(entry.name.c_str(), keyword) != nullptr ||
-            ::StrStrIW(entry.fullPath.c_str(), keyword) != nullptr)
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 // ============================================================================
 // 「此电脑」分组
 //
 // entries：排序之后的原始条目（进来时不含标题行/占位格）
 // perRow ：平铺视图一行能并排几格；其它视图传 1（不需要占位格）
 //
-// 分组顺序（从上到下）：
-//   1. 文件夹      —— 桌面 / 文档 / 下载 / 图片 / 音乐 / 视频 六个系统用户
-//                      文件夹，按写死的固定顺序排，不跟名称排序；
-//   2. 设备和驱动器 —— 本地硬盘 / U 盘 / 光驱；
-//   3. 网络位置     —— DRIVE_REMOTE(4) 的网络盘。
+// 四组（从上到下）：
+//   1. 文件夹      —— 无盘符、有真实磁盘路径的目录；组内先排六个优先项
+//                      （桌面/文档/下载/图片/音乐/视频），其余按名字排后面；
+//   2. 设备和驱动器 —— 有盘符的固定盘 / U 盘 / 光驱，按盘符字母排；
+//   3. 网络位置     —— 有盘符的网络盘（DRIVE_REMOTE），按盘符字母排；
+//   4. 其他         —— 上面都归不进去的兜底（无盘符纯虚拟项等），按名字排。
 // 某组为空就不插那行标题，免得出现空组。
 //
-// 第三方消费级网盘能按产品关键字认出来的，直接不显示、不进任何组；
-// 正常 SMB 共享映射盘保留在「网络位置」。
+// 归类只看形态（有没有盘符、是不是真实路径、是不是目录），不按文件夹
+// 功能 / 产品名识别；映射成盘符的网络网盘和普通网络盘一样归「网络位置」。
 //
 // 占位格是给平铺视图用的：标题只占一格，后面补 perRow-1 个空格把它顶成
 // 独占一行；每组末尾如果没把行填满，也要补齐，否则下一组标题会挤在半行上。
@@ -8779,58 +8735,88 @@ static void BuildThisPcGrouped(std::vector<shell::ShellEntry>& entries, int perR
         perRow = 1;
     }
 
-    // 文件夹组里的条目：连同它的固定顺序号一起存，最后按序号排
+    // 文件夹组条目：连同六个优先项的顺序号一起存；非优先项 order 记 -1，
+    // 排序时落到六个后面，再按名字排。
     struct FolderItem
     {
         shell::ShellEntry entry;
         int               order;
     };
 
-    std::vector<FolderItem>        knownFolders;   // 文件夹（最上一组）
-    std::vector<shell::ShellEntry> localDrives;    // 设备和驱动器
-    std::vector<shell::ShellEntry> networkDrives;  // 网络位置
-    int                            hiddenCloudCount = 0;  // 被隐藏的第三方网盘个数
+    std::vector<FolderItem>        folders;        // 文件夹（最上一组）
+    std::vector<shell::ShellEntry> localDrives;   // 设备和驱动器
+    std::vector<shell::ShellEntry> networkDrives; // 网络位置
+    std::vector<shell::ShellEntry> others;         // 其他（兜底）
 
     for (auto& entry : entries)
     {
         // 幂等：传进来的可能是"上次已经分好组"的列表（含标题行和占位格）。
         // 这里先剔掉它们再重新分，否则标题会被当成真实条目再插一遍——
-        // 列表视图下就会看到两行同名的「设备和驱动器」「网络位置」。
+        // 列表视图下就会看到两行同名标题。
         if (entry.isGroupHeader || entry.isSpacer)
         {
             continue;
         }
 
-        // 第三方消费级网盘：认出来就直接丢弃，不进任何组、不占标题
-        if (IsHiddenCloudDrive(entry))
+        if (entry.driveLetter != 0)
         {
-            ++hiddenCloudCount;
+            // 有盘符：网络盘归网络位置，其余（固定盘 / U 盘 / 光驱）归设备和驱动器
+            if (entry.driveType == DRIVE_REMOTE)
+            {
+                networkDrives.push_back(std::move(entry));
+            }
+            else
+            {
+                localDrives.push_back(std::move(entry));
+            }
             continue;
         }
 
-        // 系统用户文件夹（桌面/文档/下载/图片/音乐/视频）：进最上面的文件夹组
-        const int order = shell::KnownFolderOrder(entry.fullPath);
-        if (order >= 0)
+        // 无盘符：真实磁盘路径上的目录 → 文件夹组；其余纯虚拟项 → 其他
+        if (entry.isFolder && shell::IsFileSystemPath(entry.fullPath))
         {
-            knownFolders.push_back(FolderItem{ std::move(entry), order });
-            continue;
-        }
-
-        if (entry.driveType == DRIVE_REMOTE)
-        {
-            networkDrives.push_back(std::move(entry));
+            const int order = shell::KnownFolderOrder(entry.fullPath);
+            folders.push_back(FolderItem{ std::move(entry), order });
         }
         else
         {
-            localDrives.push_back(std::move(entry));
+            others.push_back(std::move(entry));
         }
     }
 
-    // 文件夹组按写死的顺序号排；同号保持原来的相对顺序（稳定排序）
-    std::stable_sort(knownFolders.begin(), knownFolders.end(),
+    // 文件夹组排序：优先项按固定序号 0..5 在前；非优先项（order=-1）落到
+    // 同一档（记 6），档内按名字自然排序；同档保持原相对顺序。
+    std::stable_sort(folders.begin(), folders.end(),
                      [](const FolderItem& left, const FolderItem& right)
                      {
-                         return left.order < right.order;
+                         const int leftOrder  = left.order  < 0 ? 6 : left.order;
+                         const int rightOrder = right.order < 0 ? 6 : right.order;
+                         if (leftOrder != rightOrder)
+                         {
+                             return leftOrder < rightOrder;
+                         }
+                         return ::StrCmpLogicalW(left.entry.name.c_str(),
+                                                 right.entry.name.c_str()) < 0;
+                     });
+
+    // 驱动器两组按盘符字母升序（C、D、E…），不按卷标名字排；
+    // 同盘符不会重复，名字仅作兜底保证稳定。
+    auto byDriveLetter = [](const shell::ShellEntry& a, const shell::ShellEntry& b)
+    {
+        if (a.driveLetter != b.driveLetter)
+        {
+            return a.driveLetter < b.driveLetter;
+        }
+        return ::StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+    };
+    std::stable_sort(localDrives.begin(), localDrives.end(), byDriveLetter);
+    std::stable_sort(networkDrives.begin(), networkDrives.end(), byDriveLetter);
+
+    // 其他组按名字自然排序
+    std::stable_sort(others.begin(), others.end(),
+                     [](const shell::ShellEntry& a, const shell::ShellEntry& b)
+                     {
+                         return ::StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
                      });
 
     std::vector<shell::ShellEntry> grouped;
@@ -8870,16 +8856,16 @@ static void BuildThisPcGrouped(std::vector<shell::ShellEntry>& entries, int perR
     };
 
     // 1) 文件夹组（最上面）
-    if (!knownFolders.empty())
+    if (!folders.empty())
     {
         pushHeader(L"文件夹");
 
-        for (auto& item : knownFolders)
+        for (auto& item : folders)
         {
             grouped.push_back(std::move(item.entry));
         }
 
-        padLastRow(knownFolders.size());
+        padLastRow(folders.size());
     }
 
     // 2) 设备和驱动器
@@ -8895,7 +8881,7 @@ static void BuildThisPcGrouped(std::vector<shell::ShellEntry>& entries, int perR
         padLastRow(localDrives.size());
     }
 
-    // 3) 网络位置（最后一组，末尾不用再补占位格）
+    // 3) 网络位置
     if (!networkDrives.empty())
     {
         pushHeader(L"网络位置");
@@ -8904,13 +8890,26 @@ static void BuildThisPcGrouped(std::vector<shell::ShellEntry>& entries, int perR
         {
             grouped.push_back(std::move(entry));
         }
+
+        padLastRow(networkDrives.size());
     }
 
-    // 顺手记一笔，方便核对"到底枚举出几项、分了几组、隐藏了几个网盘"
-    Logger::Info(L"此电脑分组完成：文件夹 " + std::to_wstring(knownFolders.size()) +
+    // 4) 其他（最后一组，末尾不用再补占位格）
+    if (!others.empty())
+    {
+        pushHeader(L"其他");
+
+        for (auto& entry : others)
+        {
+            grouped.push_back(std::move(entry));
+        }
+    }
+
+    // 顺手记一笔，方便核对"到底枚举出几项、分了几组"
+    Logger::Info(L"此电脑分组完成：文件夹 " + std::to_wstring(folders.size()) +
                  L" 个、设备 " + std::to_wstring(localDrives.size()) +
                  L" 个、网络 " + std::to_wstring(networkDrives.size()) +
-                 L" 个、隐藏网盘 " + std::to_wstring(hiddenCloudCount) +
+                 L" 个、其他 " + std::to_wstring(others.size()) +
                  L" 个、一行 " + std::to_wstring(perRow) + L" 格、总行数 " +
                  std::to_wstring(grouped.size()));
 
