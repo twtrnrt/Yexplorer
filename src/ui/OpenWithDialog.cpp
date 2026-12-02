@@ -195,12 +195,13 @@ void OpenWithDialog::ShowModal(const std::wstring& extension,
         ProbeAll();
     }
 
-    ReloadList();
-
     if (!CreateDialogWindow())
     {
         return;
     }
+
+    // 控件建好之后再回填列表（早于创建时 m_hList 为空，ReloadList 会直接返回）
+    ReloadList();
 
     // ---- 模态循环（显示后把焦点给列表，键盘可以直接上下选）----
     RunModalLoop(m_hOwner, m_hList);
@@ -307,6 +308,12 @@ void OpenWithDialog::CreateControls()
     if (m_hList != nullptr)
     {
         ::SendMessageW(m_hList, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
+
+        // 列表底色与面板一致，避免未自绘的空白区域露出纯白块
+        ::SendMessageW(m_hList, LVM_SETBKCOLOR, 0,
+                       static_cast<LPARAM>(RGB(248, 248, 248)));
+        ::SendMessageW(m_hList, LVM_SETTEXTBKCOLOR, 0,
+                       static_cast<LPARAM>(RGB(248, 248, 248)));
 
         ::SendMessageW(m_hList, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -495,8 +502,8 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
     const bool dimmed = (item.alive == 0);   // 已卸载的行整体标灰
     const bool isDefault = (index == DefaultIndex());
 
-    // ---- 底色：选中浅蓝；否则默认行略深一点 ----
-    COLORREF face = RGB(255, 255, 255);
+    // ---- 底色：选中浅蓝；否则默认行略深一点；普通行与面板同色，不出现白块 ----
+    COLORREF face = RGB(248, 248, 248);
     if (selected)
     {
         face = kRowSelectedColor;
@@ -757,6 +764,12 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
 
     case WM_LBUTTONDOWN:
     {
+        // 确保鼠标捕获在本窗口：这样即使按在窗外，松开消息也会回到本窗判断
+        if (::GetCapture() != m_hWnd)
+        {
+            ::SetCapture(m_hWnd);
+        }
+
         const int x = GET_X_LPARAM(lParam);
         const int y = GET_Y_LPARAM(lParam);
 
@@ -770,34 +783,29 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
         }
+
+        // 点在窗内空白处：不记按钮
+        m_pressedButton = -1;
         return 0;
     }
 
     case WM_LBUTTONUP:
     {
-        // 捕获状态下，先判断松开位置是否在窗口外：在窗外松开就关闭
-        if (::GetCapture() == m_hWnd)
-        {
-            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-            ::ClientToScreen(m_hWnd, &pt);
-            RECT windowRect = {};
-            ::GetWindowRect(m_hWnd, &windowRect);
+        // 松开点换算成屏幕坐标：在窗口外松开即关闭（按下不关，松开才判定）
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        ::ClientToScreen(m_hWnd, &pt);
+        RECT windowRect = {};
+        ::GetWindowRect(m_hWnd, &windowRect);
 
-            if (!::PtInRect(&windowRect, pt))
-            {
-                ::ReleaseCapture();
-                ::SendMessageW(m_hWnd, WM_CLOSE, 0, 0);
-                return 0;
-            }
+        if (!::PtInRect(&windowRect, pt))
+        {
+            ::ReleaseCapture();
+            ::SendMessageW(m_hWnd, WM_CLOSE, 0, 0);
+            return 0;
         }
 
         const int x = GET_X_LPARAM(lParam);
         const int y = GET_Y_LPARAM(lParam);
-
-        if (::GetCapture() == m_hWnd)
-        {
-            ::ReleaseCapture();
-        }
 
         const int pressed = m_pressedButton;
         m_pressedButton = -1;
