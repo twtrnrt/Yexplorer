@@ -705,14 +705,20 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
             ::DeleteObject(hotRgn);
         }
 
-        // 固定见方的叉：四条臂等长，端点相对中心严格对称，避免一长一短
-        const int len = Scale(14) / 2;
+        // 9px 见方的叉：从中心点分四条臂画到四角（不用两条贯穿对角线）。
+        // LineTo 不含终点像素，贯穿线两端会各缺一格、交叉处覆盖不一致，看着歪；
+        // 分臂画每段都从中心出发，四条臂端点一致，斜线也更短、阶梯更小。
+        const int half = Scale(9) / 2;
         const HPEN xPen = ::CreatePen(PS_SOLID, 1, onX ? kXHotColor : kXColor);
         const HGDIOBJ oldPenX = ::SelectObject(dc, xPen);
-        ::MoveToEx(dc, cx - len, cy - len, nullptr);
-        ::LineTo(dc, cx + len, cy + len);
-        ::MoveToEx(dc, cx + len, cy - len, nullptr);
-        ::LineTo(dc, cx - len, cy + len);
+        ::MoveToEx(dc, cx, cy, nullptr);
+        ::LineTo(dc, cx - half, cy - half);
+        ::MoveToEx(dc, cx, cy, nullptr);
+        ::LineTo(dc, cx + half, cy - half);
+        ::MoveToEx(dc, cx, cy, nullptr);
+        ::LineTo(dc, cx - half, cy + half);
+        ::MoveToEx(dc, cx, cy, nullptr);
+        ::LineTo(dc, cx + half, cy + half);
         ::SelectObject(dc, oldPenX);
         ::DeleteObject(xPen);
     }
