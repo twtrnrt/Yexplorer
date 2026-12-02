@@ -416,7 +416,6 @@ bool Settings::Load()
                         item.progId  = FromUtf8(raw.value("progId", std::string()));
                         item.name    = FromUtf8(raw.value("name", std::string()));
                         item.args    = FromUtf8(raw.value("args", std::string()));
-                        item.enabled = raw.value("enabled", true);
                         item.alive   = raw.value("alive", -1);
 
                         // 既没有 exe 路径又没有 AUMID 的条目是废的，直接丢
@@ -770,7 +769,6 @@ bool Settings::Save()
                 }
 
                 raw["name"]    = ToUtf8(item.name);
-                raw["enabled"] = item.enabled;
                 raw["alive"]   = item.alive;
 
                 if (!item.args.empty())

@@ -87,7 +87,6 @@ struct OpenWithItem
     std::wstring progId;
     std::wstring name;      // 给人看的名字（"记事本"、"照片"）
     std::wstring args;      // 命令行模板，可能含 %1（系统读来的才有）；自己添加的为空
-    bool         enabled = true;   // 是否出现在右键「打开方式」二级菜单里
 
     // 程序还在不在：-1 还没查过 / 1 还在 / 0 已经不在了（卸载、移动、磁盘没连）
     // 只会在两个时候更新：打开「打开方式」设置窗口时、真正打开文件时。

@@ -2215,7 +2215,8 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
     }
     case kCommandOpenWithManage:
     {
-        // 「添加或管理程序…」：管的是当前选中文件那个扩展名
+        // 「添加或管理程序…」：纯管理入口，不带本次文件——
+        // 窗口里「仅一次」不可用，「始终」只把选中项存为默认，不打开文件。
         std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
         if (!selected.empty())
         {
@@ -6990,30 +6991,48 @@ void MainWindow::ShowOpenWithSettings(const std::wstring& extension, bool firstT
         m_menuIcons.PrefetchPrograms(programs);
     }
 
-    // 用户点了「打开」→ 用刚设好的默认程序把这个文件打开
-    if (!dialog.OpenRequested() || filePath.empty())
+    const auto action = dialog.UserAction();
+
+    // 关闭：不打开；管理入口没有本次文件：只保存默认，不开文件
+    if (action == ui::OpenWithDialog::Action::Close || filePath.empty())
     {
         return;
     }
 
-    const core::OpenWithEntry* entry = core::Settings::Instance().FindOpenWith(extension);
+    core::OpenWithItem chosen;
 
-    if (entry == nullptr || entry->defaultKey.empty())
+    if (action == ui::OpenWithDialog::Action::Always)
     {
-        return;
-    }
+        // 「始终」：对话框已把选中项写进账本默认，这里按账本默认取出来打开
+        const core::OpenWithEntry* entry = core::Settings::Instance().FindOpenWith(extension);
 
-    for (const core::OpenWithItem& item : entry->items)
-    {
-        if (core::OpenWithKey(item) == entry->defaultKey)
+        if (entry == nullptr || entry->defaultKey.empty())
         {
-            std::wstring error;
-            if (!shell::Launch(m_hWnd, item, filePath, error))
-            {
-                ::MessageBoxW(m_hWnd, error.c_str(), L"打开方式", MB_OK | MB_ICONERROR);
-            }
             return;
         }
+
+        for (const core::OpenWithItem& item : entry->items)
+        {
+            if (core::OpenWithKey(item) == entry->defaultKey)
+            {
+                chosen = item;
+                break;
+            }
+        }
+    }
+    else
+    {
+        // 「仅一次」：用选中项打开，不读账本默认、不写账本
+        if (!dialog.SelectedProgram(chosen))
+        {
+            return;
+        }
+    }
+
+    std::wstring error;
+    if (!shell::Launch(m_hWnd, chosen, filePath, error))
+    {
+        ::MessageBoxW(m_hWnd, error.c_str(), L"打开方式", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -7065,7 +7084,7 @@ void MainWindow::OpenSelectionWithProgram(size_t programIndex)
             if (::MessageBoxW(m_hWnd, message.c_str(), L"打开方式",
                               MB_OKCANCEL | MB_ICONWARNING) == IDOK)
             {
-                ShowOpenWithSettings(extension, false);
+                ShowOpenWithSettings(extension, false, selected.front());
             }
             return;
         }
@@ -7109,36 +7128,54 @@ bool MainWindow::TryOpenFileWithOurChoice(const std::wstring& filePath,
         ui::OpenWithDialog dialog(m_hWnd, &m_iconCache);
         dialog.ShowModal(extension, neverConfigured, filePath);
 
-        // 点「关闭」/右上角 X：不打开这个文件，也不记账，下次再双击还会问。
+        const auto action = dialog.UserAction();
+
+        // 点关闭 / ESC / 点窗外：不打开这个文件，也不记账，下次再双击还会问。
         // 返回 true 表示这次已处理，外层不会再走系统默认兜底打开。
-        if (!dialog.OpenRequested())
+        if (action == ui::OpenWithDialog::Action::Close)
         {
             return true;
         }
 
-        // 用户点了「打开」：用刚设好的默认程序开这个文件
-        const core::OpenWithEntry* refreshed =
-            core::Settings::Instance().FindOpenWith(extension);
-
-        if (refreshed == nullptr || refreshed->defaultKey.empty())
+        core::OpenWithItem chosen;
+        if (!dialog.SelectedProgram(chosen))
         {
             return true;
         }
 
-        for (const core::OpenWithItem& item : refreshed->items)
+        // 打开前最后确认一次程序还在（时机 D）
+        bool chosenMissing = false;
+        if (!shell::IsAvailable(chosen, chosenMissing))
         {
-            if (core::OpenWithKey(item) == refreshed->defaultKey)
+            // 「始终」记下的默认程序不在了：把存活标记置 0，再弹设置窗口重选；
+            // 「仅一次」不写账本，不改存活标记。
+            if (action == ui::OpenWithDialog::Action::Always)
             {
-                program     = item;
-                haveProgram = true;
-                break;
+                SetOpenWithProgramAlive(extension, core::OpenWithKey(chosen), 0);
             }
-        }
-
-        if (!haveProgram)
-        {
+            ShowOpenWithSettings(extension, false, filePath);
             return true;
         }
+
+        std::wstring error;
+        if (!shell::Launch(m_hWnd, chosen, filePath, error))
+        {
+            // 启动失败不等于程序被卸载，不写 alive=0
+            std::wstring message = error + L"\n\n要重新选择打开程序吗？";
+            if (::MessageBoxW(m_hWnd, message.c_str(), L"打开方式",
+                              MB_OKCANCEL | MB_ICONWARNING) == IDOK)
+            {
+                ShowOpenWithSettings(extension, false, filePath);
+            }
+            return true;
+        }
+
+        // 只有「始终」把这次选择记进了账本，成功后更新存活标记；「仅一次」不写账本
+        if (action == ui::OpenWithDialog::Action::Always)
+        {
+            SetOpenWithProgramAlive(extension, core::OpenWithKey(chosen), 1);
+        }
+        return true;
     }
 
     // ---- 3. 打开前最后确认一次程序还在（时机 D）----
@@ -7213,27 +7250,63 @@ void MainWindow::OpenContainerEntry(const shell::ShellEntry& entry)
 
     if (!haveProgram)
     {
-        // 没设过（或设的那个已经被删）：弹设置窗口，默认替用户选好「本程序」
+        // 没设过（或设的那个已经被删）：弹设置窗口，候选里带「Yexplorer（本程序）」
         const bool neverConfigured =
             core::Settings::Instance().FindOpenWith(extension) == nullptr;
 
         ui::OpenWithDialog dialog(m_hWnd, &m_iconCache);
         dialog.ShowModal(extension, neverConfigured, entry.fullPath, /*preferSelf=*/true);
 
-        if (!dialog.OpenRequested())
+        const auto action = dialog.UserAction();
+
+        // 点关闭 / ESC / 点窗外：不进包、不打开，也不记账；下次再双击还会问
+        if (action == ui::OpenWithDialog::Action::Close)
         {
-            // 点「关闭」/X：不进包、不打开，也不记账；下次再双击还会问
             return;
         }
 
-        haveProgram = findConfiguredProgram(program);
-
-        if (!haveProgram)
+        core::OpenWithItem chosen;
+        if (!dialog.SelectedProgram(chosen))
         {
-            // 极端情况：窗口里没留下默认项（比如账本被清空），退回本程序浏览
+            return;
+        }
+
+        // 本程序 → 进容器里浏览
+        if (chosen.kind == L"self")
+        {
             NavigateContainerEntry(entry);
             return;
         }
+
+        // 别的程序：先确认还在，再启动
+        bool chosenMissing = false;
+        if (!shell::IsAvailable(chosen, chosenMissing))
+        {
+            if (action == ui::OpenWithDialog::Action::Always)
+            {
+                SetOpenWithProgramAlive(extension, core::OpenWithKey(chosen), 0);
+            }
+            ShowOpenWithSettings(extension, false, entry.fullPath);
+            return;
+        }
+
+        std::wstring error;
+        if (!shell::Launch(m_hWnd, chosen, entry.fullPath, error))
+        {
+            std::wstring message = error + L"\n\n要重新选择打开程序吗？";
+            if (::MessageBoxW(m_hWnd, message.c_str(), L"打开压缩包",
+                              MB_OKCANCEL | MB_ICONWARNING) == IDOK)
+            {
+                ShowOpenWithSettings(extension, false, entry.fullPath);
+            }
+            return;
+        }
+
+        if (action == ui::OpenWithDialog::Action::Always)
+        {
+            SetOpenWithProgramAlive(extension, core::OpenWithKey(chosen), 1);
+        }
+        return;
     }
 
     // ---- 本程序：进容器里浏览 ----

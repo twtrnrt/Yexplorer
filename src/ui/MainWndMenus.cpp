@@ -1377,12 +1377,6 @@ void MainWindow::FillOpenWithMenuContents(HMENU subMenu, const std::wstring& ext
 
             const core::OpenWithItem& item = entry->items[i];
 
-            // 没勾选的（用户在设置窗口里取消过）不进菜单
-            if (!item.enabled)
-            {
-                continue;
-            }
-
             // 已知已经卸载/找不到的，直接消失（不标灰）。
             // alive = -1 表示"还没查过"——这种照常显示，
             // 否则右键菜单就得去探测，那正是用户不允许的。

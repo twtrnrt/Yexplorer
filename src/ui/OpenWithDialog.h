@@ -2,28 +2,29 @@
 // 文件管理器（自研 Explorer 替代品）
 // 文件：src/ui/OpenWithDialog.h
 //
-// 「打开方式」设置窗口（模态）。
+// 「打开方式」窗口（模态，仿系统原生：无标题栏 / 无边框 / 无系统关闭按钮）。
 //
-// 界面长这样：
+// 界面长这样（面板自绘，程序名列吃满，末尾是默认标记和行尾 X）：
 //
 //   ┌──────────────────────────────────────────────────────────┐
-//   │ 选择用哪个程序打开 .txt 文件                              │
-//   │ 勾选左侧 = 出现在右键「打开方式」菜单；点右侧圆点 = 设为默认 │
-//   ├──────────────────────────────────────────────────────────┤
-//   │ ☑ [图标] 记事本                      系统未列出      ●     │
-//   │ ☑ [图标] 豆包                                        ○     │
-//   │ ☐ [图标] WPS                                         ○     │
-//   ├──────────────────────────────────────────────────────────┤
-//   │        [添加程序…] [删除] [刷新]        [跳过] [关闭]      │
+//   │  选择用哪个程序打开 .txt                                   │
+//   │ ┌──────────────────────────────────────────────────────┐ │
+//   │ │ [图标] 记事本                              默认    ✕     │ │
+//   │ │ [图标] 豆包                                          ✕ │ │
+//   │ │ [图标] WPS                                           ✕ │ │
+//   │ └──────────────────────────────────────────────────────┘ │
+//   │  [添加程序…] [恢复默认]              [始终] [仅一次]        │
 //   └──────────────────────────────────────────────────────────┘
 //
-// 【列表什么时候更新】
-//   只在你打开这个窗口的那一刻（和点「刷新」时）去系统读一次候选。
-//   系统里新冒出来的程序默认是勾上的，不满意就取消（取消状态会永久保存）。
-//   平时右键菜单不会自己去读系统，所以装什么软件都改不了你的菜单。
-//
-// 【即改即存】
-//   勾选、默认程序改动都记在工作副本里，窗口关闭时一次性写进配置文件。
+// 【账本模型】
+//   · 首次（账本里这个扩展名一条记录都没有）从系统拉一次候选进账本；
+//     之后开窗只显示账本，不再自动同步系统；
+//   · 行尾 X 从账本删除，下次不再显示；
+//   · 「恢复默认」重新从系统拉一次（被删的系统条目、本程序条目回来，
+//     账本有系统没有的保留），当前默认保持不变；
+//   · 「始终」把选中项设为默认并进账本，然后打开本次文件；
+//   · 「仅一次」只用选中项打开本次文件，不进账本、不改默认；
+//   · 双击某行等同「仅一次」；ESC / 窗外松开 / 失焦关闭，不打开、不改默认。
 // ============================================================================
 
 #pragma once
@@ -43,6 +44,17 @@ namespace ui
 class OpenWithDialog : public CustomWindow
 {
 public:
+    // 关闭窗口时用户的选择：
+    //   Close  = 关闭 / ESC / 点窗外，不打开、不改默认；
+    //   Always = 「始终」：记为默认并打开本次文件；
+    //   Once   = 「仅一次」：不记默认，只打开本次文件。
+    enum class Action
+    {
+        Close,
+        Always,
+        Once
+    };
+
     // icons 用来取程序图标（传主窗口那份缓存即可）
     OpenWithDialog(HWND owner, shell::IconCache* icons);
     ~OpenWithDialog();
@@ -52,19 +64,19 @@ public:
 
     // 显示窗口。
     //   extension：".txt" 这种（无扩展名的传 "(无扩展名)"）
-    //   filePath：本次是从哪个文件触发打开这个窗口的（点「打开」时用它启动）；
-    //             从右键「添加或管理程序」进来时传空串，此时「打开」按钮不显示。
-    //   preferSelf：候选列表里要不要加一条「Yexplorer（本程序）」，并把它设为默认。
-    //               压缩包（zip/rar…）双击时用 true —— 第一次打开也要弹这个窗口，
-    //               默认就用我们自己的文件管理器进去浏览。
-    // 返回 true＝关闭时这个扩展名已经有了默认程序。
-    bool ShowModal(const std::wstring& extension,
+    //   firstTime：是否首次询问（只影响标题文案）；账本有无条目由内部按配置判定
+    //   filePath：本次要打开的文件（空串 = 管理入口，不打开文件）
+    //   preferSelf：候选列表里要不要加「Yexplorer（本程序）」（压缩包双击时 true）
+    void ShowModal(const std::wstring& extension,
                    bool firstTime,
                    const std::wstring& filePath = L"",
                    bool preferSelf = false);
 
-    // 用户是不是点了「打开」（要立刻用默认程序打开 filePath）
-    bool OpenRequested() const { return m_openRequested; }
+    // 窗口关闭时用户选了哪种动作
+    Action UserAction() const { return m_action; }
+
+    // 取出选中的程序（Always / Once 时有效）；没有选中返回 false。
+    bool SelectedProgram(core::OpenWithItem& out) const;
 
 private:
     LRESULT HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam) override;
@@ -76,16 +88,15 @@ private:
     void Layout();
     void Draw(HDC dc);
     void DrawRoundFrame(HDC dc);
-    void DrawFlatButton(HDC dc, int index);    void DrawRow(HDC dc, const RECT& rowRect, int index, bool selected);
-    void DrawCheckBox(HDC dc, const RECT& box, bool checked, bool dimmed);
-    void DrawDefaultDot(HDC dc, const RECT& cell, bool isDefault, bool selected);
+    void DrawRow(HDC dc, const RECT& rowRect, int index, bool selected);
+    void DrawFlatButton(HDC dc, int index);
 
-    // 工作副本 → 配置文件（改动即存）
+    // 工作副本 → 配置文件（添加 / 删除 / 恢复默认 / 始终等账本改动即时落盘）
     void SaveNow();
 
-    // 读系统候选并合并进工作副本
-    //   keepEnabled：库里已有的条目保留原勾选状态（这是默认行为）
-    void RefreshCandidatesFromSystem(bool alsoProbe);
+    // 从系统重新拉一次候选：同一条以系统信息刷新，系统有账本没有的补回，
+    // 账本有系统没有的保留；当前默认保持不变。
+    void RefreshCandidatesFromSystem();
 
     // 工作副本 → ListView
     void ReloadList();
@@ -93,46 +104,48 @@ private:
     // 探测所有条目的存在性，更新 alive
     void ProbeAll();
 
-    void SetDefaultIndex(int index);
     int  DefaultIndex() const;
+    int  SelectedIndex() const;
+
     void OnAddProgram();
-    void OnRemoveSelected();
+    void OnRestoreDefault();
+    void OnRemoveAt(int index);
     void OnButtonClick(int buttonIndex);
 
     // 按钮序号（自绘按钮，按下标分派）
-    //   左边一组管"列表内容"：添加程序 / 删除 / 刷新
-    //   右边一组管"这次打开"：打开 / 关闭
+    //   左边一组管"列表内容"：添加程序 / 恢复默认
+    //   右边一组管"这次打开"：始终 / 仅一次
     enum Button
     {
         ButtonAdd = 0,
-        ButtonRemove,
-        ButtonRefresh,
-        ButtonOpen,
-        ButtonClose,
+        ButtonRestoreDefault,
+        ButtonAlways,
+        ButtonOnce,
         ButtonCount
     };
+
+    // 行尾 X 的命中区（Layout 里按行算好，绘制 / 点击共用）
+    RECT XRectForRow(const RECT& rowRect) const;
 
 private:
     HWND m_hOwner  = nullptr;
 
     HWND m_hList   = nullptr;   // 程序列表
-    HWND m_hTitle  = nullptr;   // 标题文字（静态控件只用来占位，实际自绘）
 
     shell::IconCache* m_icons = nullptr;
 
     std::wstring        m_extension;
     std::wstring        m_filePath;        // 本次要打开的文件（空 = 管理入口）
     bool                m_firstTime = false;
-    bool                m_openRequested = false;   // 用户点了「打开」
 
-    // 候选列表里是否要加「Yexplorer（本程序）」并默认选中它
-    // （压缩包双击时传 true：没这选项的话用户没地方"用本程序打开压缩包"）
+    Action              m_action = Action::Close;   // 用户最终选择
+    int                 m_selectedIndex = -1;       // 当前选中行下标（-1 未选）
+
+    // 候选列表里是否要加「Yexplorer（本程序）」
+    // （压缩包双击时传 true）
     bool                m_preferSelf = false;
 
     core::OpenWithEntry m_entry;              // 工作副本（关闭时写回配置）
-
-    // 这一条是不是这次从系统候选里新读到的（只是显示用，不入配置文件）
-    std::vector<bool>   m_inSystemCandidates;
 
     // 每一行的 24px 图标（ReloadList 时从 32px 那一档缩出来，自绘行时直接用）
     std::vector<HICON>  m_rowIcons;
@@ -145,18 +158,15 @@ private:
 
     // 按钮区域（Layout 里算好，WM_PAINT / 鼠标消息都照着用）
     RECT m_buttonRects[ButtonCount] = {};
-    int  m_buttonCount = 0;
     int  m_hotButton   = -1;     // 鼠标悬停在哪个按钮
     int  m_pressedButton = -1;   // 正被按下的按钮
 
-    HFONT m_font = nullptr;
+    int  m_hoverRow = -1;        // 鼠标悬停在哪一行（决定 X 是否显示）
 
-    // 我们自己程序性设置勾选时置真，避免 LVN_ITEMCHANGED 当成用户操作回写
-    bool m_syncingChecks = false;
+    HFONT m_font = nullptr;
 
     RECT m_listRect = {};
     RECT m_frameRect = {};        // 列表外面那圈圆角框（Layout 里算好）
-    RECT m_defaultLabelRect = {}; // 列表上方「默认程序」四个字（对齐最右那列）
 };
 
 } // namespace ui
