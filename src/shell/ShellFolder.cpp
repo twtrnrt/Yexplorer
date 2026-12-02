@@ -1287,6 +1287,66 @@ bool KnownFolderAncestor(const std::wstring& path,
     return true;
 }
 
+// ----------------------------------------------------------------------------
+// 「此电脑」文件夹组里写死的排列顺序表（下标就是组内顺序号）：
+//   0 桌面 / 1 文档 / 2 下载 / 3 图片 / 4 音乐 / 5 视频
+//
+// 注意这张表的顺序和 kKnownFolderIds 不一样：下载在文档后面，这是按
+// 资源管理器此电脑里的习惯摆的，组内不再按名称排序。
+// ----------------------------------------------------------------------------
+static const KNOWNFOLDERID* const kKnownFolderOrderIds[] =
+{
+    &FOLDERID_Desktop,
+    &FOLDERID_Documents,
+    &FOLDERID_Downloads,
+    &FOLDERID_Pictures,
+    &FOLDERID_Music,
+    &FOLDERID_Videos,
+};
+
+int KnownFolderOrder(const std::wstring& path)
+{
+    if (path.empty())
+    {
+        return -1;
+    }
+
+    // 已知文件夹的位置运行期间不会变，取一次真实路径缓存住；
+    // 取不到路径的项在表里留空串占位，保证下标和 kKnownFolderOrderIds 对齐。
+    static const std::vector<std::wstring> cachedPaths = []
+    {
+        std::vector<std::wstring> list;
+
+        for (const KNOWNFOLDERID* id : kKnownFolderOrderIds)
+        {
+            std::wstring folderPath;
+            std::wstring name;
+
+            if (GetKnownFolderInfo(*id, folderPath, name))
+            {
+                list.push_back(folderPath);
+            }
+            else
+            {
+                list.push_back(std::wstring());
+            }
+        }
+
+        return list;
+    }();
+
+    for (size_t i = 0; i < cachedPaths.size(); ++i)
+    {
+        if (!cachedPaths[i].empty() &&
+            ::_wcsicmp(cachedPaths[i].c_str(), path.c_str()) == 0)
+        {
+            return static_cast<int>(i);
+        }
+    }
+
+    return -1;
+}
+
 // ============================================================================
 // 取上一级（资源管理器「向上」按钮的同一套逻辑）
 //
