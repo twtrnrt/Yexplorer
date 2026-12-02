@@ -14,6 +14,7 @@
 #include <commctrl.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
+#include <utility>
 
 #include "ui/SettingsDialog.h"
 
@@ -39,7 +40,7 @@ namespace
 const wchar_t* kClassName = L"FileExplorerSettingsDialog";
 
 const int kClientWidth  = 460;
-const int kClientHeight = 980;
+const int kClientHeight = 520;
 const int kPadding      = 24;
 
 // 控件 ID
@@ -60,6 +61,8 @@ const int kControlIdSingleInstance = 4017;
 const int kControlIdCustomMenu     = 4020;
 const int kControlIdShortcutArrow  = 4021;
 const int kControlIdAddressRun      = 4022;
+const int kControlIdAllRegister    = 4023;
+const int kControlIdOverlayConfig  = 4024;
 
 const COLORREF kBackgroundColor = RGB(255, 255, 255);
 const COLORREF kTitleColor      = RGB(32, 32, 32);
@@ -73,11 +76,12 @@ const wchar_t* kHintText1 = L"勾选后，「打开方式」和「新建」菜�
 const wchar_t* kHintText2 = L"不勾选就是纯文字菜单（默认，弹出更快）。改动立即保存。";
 
 const wchar_t* kHiddenCheckText = L"显示隐藏的文件和文件夹";
-const wchar_t* kSystemCheckText = L"显示受保护的操作系统文件";
-const wchar_t* kAddressRunCheckText = L"地址栏运行命令 / 打开网址";
+const wchar_t* kSystemCheckText = L"显示受保护的系统文件";
+const wchar_t* kAddressRunCheckText = L"多功能地址栏";
+const wchar_t* kAddressRunTipText  = L"运行命令 / 打开网址";
 const wchar_t* kHiddenHintText  = L"隐藏项用浅灰文字标示。改动立即生效，不用重启程序。";
 
-const wchar_t* kStartupTitle = L"启动位置";
+const wchar_t* kStartupTitle = L"功能设置";
 const wchar_t* kRadioThisPcText = L"此电脑";
 const wchar_t* kRadioHomeText   = L"主文件夹";
 const wchar_t* kRadioCustomText = L"自定义";
@@ -88,20 +92,21 @@ const wchar_t* kStartupOptions[] = {
 const wchar_t* kStartupHintText = L"自定义目录不存在时回退到主文件夹；显式带路径启动不受影响。";
 
 const wchar_t* kQuickTitle = L"快速启动";
-const wchar_t* kBackgroundCheckText = L"开机时后台启动（托盘常驻，关闭窗口不退出）";
+const wchar_t* kBackgroundCheckText = L"开机时后台启动";
 const wchar_t* kBackgroundHintText  = L"登录时启动一个隐藏窗口，之后打开会快很多。";
-const wchar_t* kWinECheckText = L"接管 Win+E（勾选时自动开启上面的后台启动）";
+const wchar_t* kWinECheckText = L"接管 Win+E";
 const wchar_t* kWinEHintText  = L"按 Win+E 新开一个窗口，停在上面选择的位置。";
 
 const wchar_t* kWindowTitle = L"窗口模式";
-const wchar_t* kTabsCheckText = L"多标签模式（关掉就是一个窗口一个目录）";
-const wchar_t* kSingleInstanceCheckText = L"只允许一个实例（所有打开都进现有窗口）";
+const wchar_t* kTabsCheckText = L"多标签模式";
+const wchar_t* kSingleInstanceCheckText = L"只允许一个实例";
 
 const wchar_t* kSectionTitle = L"注册与集成";
 const wchar_t* kViewTitle = L"查看";
 const wchar_t* kQuickTitleShort = L"快速启动";
 const wchar_t* kWindowTitleShort = L"窗口";
 const wchar_t* kSubtitleText = L"外观、启动与系统集成";
+const wchar_t* kAllRegisterCheckText = L"一键注册";
 
 const wchar_t* kDefaultCheckText = L"注册为默认文件管理器（文件夹和磁盘）";
 const wchar_t* kDefaultHintText  = L"只改当前用户注册表；双击文件夹/磁盘用本程序打开。";
@@ -155,13 +160,17 @@ LRESULT CALLBACK SettingsCheckboxSubclassProc(HWND hwnd, UINT msg, WPARAM wParam
         const int boxTop = (rc.bottom - boxSize) / 2;
 
         RECT box = { boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize };
-        const bool checked = (::SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        const int checkState = static_cast<int>(
+            ::SendMessageW(hwnd, BM_GETCHECK, 0, 0));
+        const bool checked = (checkState == BST_CHECKED);
+        const bool indeterminate = (checkState == BST_INDETERMINATE);
         const bool enabled = ::IsWindowEnabled(hwnd) != FALSE;
 
         const COLORREF accent = enabled ? RGB(0, 103, 192) : RGB(190, 195, 201);
-        const COLORREF boxFill = checked ? accent : RGB(255, 255, 255);
-        const COLORREF boxBorder = checked ? accent
-                                           : (enabled ? RGB(185, 190, 197) : RGB(214, 217, 222));
+        const bool filled = checked || indeterminate;
+        const COLORREF boxFill = filled ? accent : RGB(255, 255, 255);
+        const COLORREF boxBorder = filled ? accent
+                                          : (enabled ? RGB(185, 190, 197) : RGB(214, 217, 222));
 
         HBRUSH fillBrush = ::CreateSolidBrush(boxFill);
         HPEN borderPen = ::CreatePen(PS_SOLID, 1, boxBorder);
@@ -186,6 +195,17 @@ LRESULT CALLBACK SettingsCheckboxSubclassProc(HWND hwnd, UINT msg, WPARAM wParam
             ::LineTo(dc, box.right - boxSize / 4, box.top + boxSize / 4);
             ::SelectObject(dc, old);
             ::DeleteObject(checkPen);
+        }
+        else if (indeterminate)
+        {
+            // 半选态：蓝底上画一条白色横杠
+            HPEN dashPen = ::CreatePen(PS_SOLID, ::MulDiv(2, dpi > 0 ? dpi : 96, 96),
+                                       RGB(255, 255, 255));
+            HGDIOBJ old = ::SelectObject(dc, dashPen);
+            ::MoveToEx(dc, box.left + boxSize / 4, box.top + boxSize / 2, nullptr);
+            ::LineTo(dc, box.right - boxSize / 4, box.top + boxSize / 2);
+            ::SelectObject(dc, old);
+            ::DeleteObject(dashPen);
         }
 
         wchar_t text[512] = {};
@@ -420,7 +440,7 @@ bool SettingsDialog::CreateDialogWindow()
 
     // 自定义右键菜单入口：原生按钮，点了开独立配置窗口
     m_hCtxMenuButton = ::CreateWindowExW(
-        0, L"BUTTON", L"自定义右键菜单…",
+        0, L"BUTTON", L"配置右键",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 10, 10, m_hWnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kControlIdCustomMenu)),
@@ -428,6 +448,19 @@ bool SettingsDialog::CreateDialogWindow()
     if (m_hCtxMenuButton != nullptr && m_font != nullptr)
     {
         ::SendMessageW(m_hCtxMenuButton, WM_SETFONT,
+                       reinterpret_cast<WPARAM>(m_font), TRUE);
+    }
+
+    // 同步状态配置入口：与「配置右键」同款原生按钮，标题用齿轮字符
+    m_hGearButton = ::CreateWindowExW(
+        0, L"BUTTON", L"⚙",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 10, 10, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kControlIdOverlayConfig)),
+        ::GetModuleHandleW(nullptr), nullptr);
+    if (m_hGearButton != nullptr && m_font != nullptr)
+    {
+        ::SendMessageW(m_hGearButton, WM_SETFONT,
                        reinterpret_cast<WPARAM>(m_font), TRUE);
     }
 
@@ -468,6 +501,7 @@ bool SettingsDialog::CreateDialogWindow()
     m_hCheckProxy          = createCheck(kProxyCheckText, kControlIdProxy, BS_AUTOCHECKBOX);
     m_hCheckListary        = createCheck(kListaryCheckText, kControlIdListary, BS_AUTOCHECKBOX);
     m_hCheckShellWindow    = createCheck(kShellWindowCheckText, kControlIdShellWindow, BS_AUTOCHECKBOX);
+    m_hCheckAllRegister    = createCheck(kAllRegisterCheckText, kControlIdAllRegister, BS_3STATE);
 
     // ---- 图标角标：快捷方式箭头 + 同步状态总开关 ----
     m_hCheckShortcutArrow = createCheck(kShortcutArrowCheckText, kControlIdShortcutArrow, BS_AUTOCHECKBOX);
@@ -482,6 +516,47 @@ bool SettingsDialog::CreateDialogWindow()
     RefreshWindowModeChecks();
     RefreshRegistrationChecks();
 
+    // ToolTip：复选框文字被宽度截断时，悬停显示完整原文
+    m_hTooltip = ::CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr, WS_POPUP,
+                                   0, 0, 0, 0, m_hWnd, nullptr,
+                                   ::GetModuleHandleW(nullptr), nullptr);
+    if (m_hTooltip != nullptr)
+    {
+        ::SendMessageW(m_hTooltip, TTM_SETMAXTIPWIDTH, 0, Scale(320));
+
+        HWND tipControls[] = {
+            m_hCheck, m_hCheckHidden, m_hCheckSystem, m_hCheckAddressRun,
+            m_hCheckBackground, m_hCheckWinE, m_hCheckTabs, m_hCheckSingleInstance,
+            m_hCheckDefaultManager, m_hCheckProxy, m_hCheckListary,
+            m_hCheckShellWindow, m_hCheckAllRegister, m_hCheckShortcutArrow,
+            m_hCheckOverlay,
+        };
+        for (HWND ctrl : tipControls)
+        {
+            if (ctrl == nullptr)
+            {
+                continue;
+            }
+            wchar_t text[512] = {};
+            if (ctrl == m_hCheckAddressRun)
+            {
+                ::lstrcpyW(text, kAddressRunTipText);   // 括号说明只在悬停时显示
+            }
+            else
+            {
+                ::GetWindowTextW(ctrl, text, ARRAYSIZE(text));
+            }
+            m_tipTexts.push_back(text);
+            TOOLINFOW ti = {};
+            ti.cbSize   = sizeof(ti);
+            ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd     = m_hWnd;
+            ti.uId      = reinterpret_cast<UINT_PTR>(ctrl);
+            ti.lpszText = const_cast<LPWSTR>(m_tipTexts.back().c_str());
+            ::SendMessageW(m_hTooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
+    }
+
     Layout();
     return true;
 }
@@ -495,6 +570,12 @@ void SettingsDialog::Layout()
     const int width = clientRect.right - padding * 2;
     const int rowHeight = Scale(24);
 
+    // 两列布局：每列宽与列间距（注册集成、窗口、查看并排行共用）
+    const int colGap = Scale(14);
+    const int colW = (width - colGap) / 2;
+    const int leftX = padding;
+    const int rightX = padding + colW + colGap;
+
     auto place = [&](HWND control, int y)
     {
         if (control != nullptr)
@@ -503,63 +584,108 @@ void SettingsDialog::Layout()
         }
     };
 
-    // 查看
-    const int ctxButtonWidth = Scale(140);
-    const int ctxButtonHeight = Scale(28);
-    const int ctxButtonX = clientRect.right - padding - ctxButtonWidth;
-    if (m_hCtxMenuButton != nullptr)
+    // 测量复选框文字像素宽（复选框自身 = 方块16 + 间距8 + 文字 + 右留白8）
+    auto checkWidth = [&](HWND control) -> int
     {
-        ::MoveWindow(m_hCtxMenuButton, ctxButtonX, Scale(110),
-                     ctxButtonWidth, ctxButtonHeight, TRUE);
-    }
-    if (m_hCheck != nullptr)
-    {
-        // 给右侧按钮让位，避免复选框的整行点击区盖住按钮
-        ::MoveWindow(m_hCheck, padding, Scale(112),
-                     ctxButtonX - padding - Scale(8), rowHeight, TRUE);
-    }
-    place(m_hCheckHidden, 138);
-    place(m_hCheckSystem, 164);
-    place(m_hCheckAddressRun, 190);
+        if (control == nullptr)
+        {
+            return 0;
+        }
+        wchar_t buf[512] = {};
+        ::GetWindowTextW(control, buf, ARRAYSIZE(buf));
+        HDC dc = ::GetDC(m_hWnd);
+        HFONT oldFont = reinterpret_cast<HFONT>(::SelectObject(dc, m_font));
+        SIZE sz = {};
+        ::GetTextExtentPoint32W(dc, buf, ::lstrlenW(buf), &sz);
+        ::SelectObject(dc, oldFont);
+        ::ReleaseDC(m_hWnd, dc);
+        return Scale(16 + 8 + sz.cx + 8);
+    };
 
-    // 启动位置下拉框（给下拉列表留足高度）
-    if (m_hStartupCombo != nullptr)
-    {
-        ::MoveWindow(m_hStartupCombo, padding, Scale(292),
-                     width, Scale(200), TRUE);
-    }
+    // ---- 查看：一行四个控件（菜单图标 / 配置右键 / 同步状态 / 齿轮）----
+    const int ctxButtonWidth = Scale(72);
+    const int btnHeight      = Scale(28);
+    const int controlGap     = Scale(8);
+    const int gearWidth      = Scale(30);
 
-    // 快速启动
-    place(m_hCheckBackground, 388);
-    place(m_hCheckWinE,       422);
+    const int check1Width = checkWidth(m_hCheck);
+    const int check2Width = checkWidth(m_hCheckOverlay);
 
-    // 窗口
-    place(m_hCheckTabs,           528);
-    place(m_hCheckSingleInstance, 562);
-
-    // 注册与集成
-    place(m_hCheckDefaultManager, 626);
-    place(m_hCheckProxy,          656);
-    place(m_hCheckListary,        686);
-    place(m_hCheckShellWindow,    716);
-
-    // 图标角标：第一行「快捷方式小箭头」；第二行「同步状态」总开关（右侧「配置…」按钮）
-    place(m_hCheckShortcutArrow, 814);
-
-    const int overlayBtnWidth  = Scale(88);
-    const int overlayBtnHeight = Scale(30);
-    const int overlayBtnGap     = Scale(12);
-    const int overlayBtnRight   = clientRect.right - padding;
-    m_overlayConfigRect.left   = overlayBtnRight - overlayBtnWidth;
-    m_overlayConfigRect.right   = overlayBtnRight;
-    m_overlayConfigRect.top    = Scale(840);
-    m_overlayConfigRect.bottom  = m_overlayConfigRect.top + overlayBtnHeight;
-
+    // 「显示同步状态」复选框：左边缘与下方「显示受保护的系统文件」右列对齐
     if (m_hCheckOverlay != nullptr)
     {
-        ::MoveWindow(m_hCheckOverlay, padding, Scale(844),
-                     m_overlayConfigRect.left - padding - overlayBtnGap, rowHeight, TRUE);
+        ::MoveWindow(m_hCheckOverlay, rightX, Scale(58),
+                     check2Width, rowHeight, TRUE);
     }
+
+    // 齿轮配置按钮，紧跟在同步状态复选框后面
+    const int gearX = rightX + check2Width + controlGap;
+    m_overlayConfigRect.left   = Scale(gearX);
+    m_overlayConfigRect.right  = Scale(gearX) + gearWidth;
+    m_overlayConfigRect.top    = Scale(56);
+    m_overlayConfigRect.bottom  = m_overlayConfigRect.top + btnHeight;
+    if (m_hGearButton != nullptr)
+    {
+        ::MoveWindow(m_hGearButton, Scale(gearX), Scale(56),
+                     gearWidth, btnHeight, TRUE);
+    }
+
+    // 「配置右键」按钮，紧跟在「右键菜单显示图标」后面
+    const int ctxButtonX = padding + check1Width + controlGap;
+    if (m_hCtxMenuButton != nullptr)
+    {
+        ::MoveWindow(m_hCtxMenuButton, ctxButtonX, Scale(56),
+                     ctxButtonWidth, btnHeight, TRUE);
+    }
+
+    // 「右键菜单显示图标」复选框，宽度只包到自身文字
+    if (m_hCheck != nullptr)
+    {
+        ::MoveWindow(m_hCheck, padding, Scale(58),
+                     check1Width, rowHeight, TRUE);
+    }
+
+    // 行2：快捷方式显示小箭头
+    place(m_hCheckShortcutArrow, 88);
+
+    // 行3：隐藏文件 / 系统文件，并排两列
+    ::MoveWindow(m_hCheckHidden,  leftX,  Scale(116), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckSystem,  rightX, Scale(116), colW, rowHeight, TRUE);
+
+    // ---- 功能设置：启动位置标签 + 下拉框 + 多功能地址栏（同一行）----
+    const int startupLabelWidth = Scale(60);
+    const int addrWidth = checkWidth(m_hCheckAddressRun);
+    const int addrX = clientRect.right - padding - addrWidth;
+    if (m_hCheckAddressRun != nullptr)
+    {
+        ::MoveWindow(m_hCheckAddressRun, addrX, Scale(198),
+                     addrWidth, rowHeight, TRUE);
+    }
+    if (m_hStartupCombo != nullptr)
+    {
+        ::MoveWindow(m_hStartupCombo, padding + startupLabelWidth + Scale(6),
+                     Scale(196), addrX - (padding + startupLabelWidth + Scale(6)) - controlGap,
+                     Scale(28), TRUE);
+    }
+
+    // ---- 窗口：两项并排 ----
+    ::MoveWindow(m_hCheckTabs,           leftX,  Scale(276), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckSingleInstance, rightX, Scale(276), colW, rowHeight, TRUE);
+
+    // ---- 注册与集成：总开关放卡片标题行右侧，下面两列明细 ----
+    const int allRegWidth = Scale(96);
+    if (m_hCheckAllRegister != nullptr)
+    {
+        ::MoveWindow(m_hCheckAllRegister,
+                     clientRect.right - padding - allRegWidth, Scale(332),
+                     allRegWidth, rowHeight, TRUE);
+    }
+    ::MoveWindow(m_hCheckDefaultManager, leftX,  Scale(360), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckProxy,          rightX, Scale(360), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckListary,        leftX,  Scale(390), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckShellWindow,     rightX, Scale(390), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckBackground,      leftX,  Scale(420), colW, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckWinE,            rightX, Scale(420), colW, rowHeight, TRUE);
 
     // 底部按钮：恢复/重置（左）+ 关闭（右）
     const int closeWidth   = Scale(88);
@@ -581,6 +707,15 @@ void SettingsDialog::Layout()
 bool SettingsDialog::IsChecked(HWND check)
 {
     return check != nullptr && ::SendMessageW(check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+int SettingsDialog::GetCheck(HWND check)
+{
+    if (check == nullptr)
+    {
+        return BST_UNCHECKED;
+    }
+    return static_cast<int>(::SendMessageW(check, BM_GETCHECK, 0, 0));
 }
 
 void SettingsDialog::SetChecked(HWND check, bool checked)
@@ -829,6 +964,31 @@ void SettingsDialog::RefreshWindowModeChecks()
     SetChecked(m_hCheckSingleInstance, settings.SingleInstance());
 }
 
+bool SettingsDialog::ApplyRegistrationAction(int controlId, bool want)
+{
+    switch (controlId)
+    {
+    case kControlIdDefaultManager:
+        return want ? shell::RegisterDefaultFileManager()
+                     : shell::RestoreSystemFileManager();
+
+    case kControlIdProxy:
+        return want ? shell::DeployProxyIfNeeded(m_hWnd)
+                    : shell::RemoveProxyIfOurs(m_hWnd);
+
+    case kControlIdListary:
+        if (shell::IsListaryInstalled())
+        {
+            return want ? shell::InstallListaryPluginElevated(m_hWnd)
+                        : shell::RemoveListaryPluginElevated(m_hWnd);
+        }
+        return true;   // 未安装：跳过，不记失败
+
+    default:
+        return true;
+    }
+}
+
 void SettingsDialog::OnRegistrationToggle(int controlId)
 {
     const bool want = IsChecked(
@@ -837,32 +997,77 @@ void SettingsDialog::OnRegistrationToggle(int controlId)
         controlId == kControlIdListary        ? m_hCheckListary :
                                                 m_hCheckShellWindow);
 
-    bool ok = true;
+    const bool ok = ApplyRegistrationAction(controlId, want);
 
+    m_lastActionFailed = !ok;
+    RefreshRegistrationChecks();
+    ::InvalidateRect(m_hWnd, nullptr, TRUE);
+}
+
+bool SettingsDialog::IsRegistrationItemOn(int controlId)
+{
     switch (controlId)
     {
     case kControlIdDefaultManager:
-        ok = want ? shell::RegisterDefaultFileManager()
-                  : shell::RestoreSystemFileManager();
-        break;
-
+        return shell::IsDefaultFileManager();
     case kControlIdProxy:
-        ok = want ? shell::DeployProxyIfNeeded(m_hWnd)
-                  : shell::RemoveProxyIfOurs(m_hWnd);
-        break;
-
+        return shell::QuerySystemProxyState() == shell::ProxyState::OursUpToDate;
     case kControlIdListary:
-        if (shell::IsListaryInstalled())
-        {
-            ok = want ? shell::InstallListaryPluginElevated(m_hWnd)
-                      : shell::RemoveListaryPluginElevated(m_hWnd);
-        }
-        break;
-
+        return shell::IsListaryPluginInstalled();
+    case kControlIdShellWindow:
+        return core::Settings::Instance().ShellWindowIntegration();
+    case kControlIdBackground:
+        return core::Settings::Instance().BackgroundStartup();
+    case kControlIdWinE:
+        return core::Settings::Instance().TakeOverWinE();
     default:
-        break;
+        return false;
+    }
+}
+
+void SettingsDialog::OnAllRegisterToggle()
+{
+    // 已全勾 → 点击执行全还原；未全勾（含半选）→ 点击执行全注册
+    const bool want = (GetCheck(m_hCheckAllRegister) != BST_CHECKED);
+    bool ok = true;
+
+    // 四个注册集成项：已处于目标状态的跳过，避免重复注册/重复弹授权
+    const std::pair<int, HWND> items[] = {
+        { kControlIdDefaultManager, m_hCheckDefaultManager },
+        { kControlIdProxy,          m_hCheckProxy },
+        { kControlIdListary,        m_hCheckListary },
+        { kControlIdShellWindow,    m_hCheckShellWindow },
+    };
+    for (const auto& item : items)
+    {
+        if (IsRegistrationItemOn(item.first) == want)
+        {
+            continue;   // 本来就符合目标，不动它
+        }
+        SetChecked(item.second, want);
+        if (item.first == kControlIdShellWindow)
+        {
+            core::Settings::Instance().SetShellWindowIntegration(want);
+        }
+        else
+        {
+            ok = ApplyRegistrationAction(item.first, want) && ok;
+        }
     }
 
+    // 后台启动 / 接管 Win+E：同样只改不一致的项
+    if (IsRegistrationItemOn(kControlIdBackground) != want)
+    {
+        SetChecked(m_hCheckBackground, want);
+        OnQuickStartToggle(kControlIdBackground);
+    }
+    if (IsRegistrationItemOn(kControlIdWinE) != want)
+    {
+        SetChecked(m_hCheckWinE, want);
+        OnQuickStartToggle(kControlIdWinE);
+    }
+
+    core::Settings::Instance().Save();
     m_lastActionFailed = !ok;
     RefreshRegistrationChecks();
     ::InvalidateRect(m_hWnd, nullptr, TRUE);
@@ -874,16 +1079,47 @@ void SettingsDialog::RefreshRegistrationChecks()
     SetChecked(m_hCheckProxy, shell::QuerySystemProxyState() == shell::ProxyState::OursUpToDate);
     SetChecked(m_hCheckListary, shell::IsListaryPluginInstalled());
     SetChecked(m_hCheckShellWindow, core::Settings::Instance().ShellWindowIntegration());
+    RefreshQuickStart();   // 回读后台启动 / 接管 Win+E
 
     if (m_hCheckListary != nullptr)
     {
         ::EnableWindow(m_hCheckListary, shell::IsListaryInstalled() ? TRUE : FALSE);
     }
+
+    // 统计纳入总开关的 6 项：全勾=勾选，全不勾=空，其余=半选
+    const HWND allSix[] = {
+        m_hCheckDefaultManager, m_hCheckProxy, m_hCheckListary,
+        m_hCheckShellWindow, m_hCheckBackground, m_hCheckWinE
+    };
+    int onCount = 0;
+    for (HWND item : allSix)
+    {
+        if (IsChecked(item))
+        {
+            ++onCount;
+        }
+    }
+
+    int state = BST_UNCHECKED;
+    if (onCount == static_cast<int>(sizeof(allSix) / sizeof(allSix[0])))
+    {
+        state = BST_CHECKED;
+    }
+    else if (onCount > 0)
+    {
+        state = BST_INDETERMINATE;
+    }
+    ::SendMessageW(m_hCheckAllRegister, BM_SETCHECK, state, 0);
 }
 
 void SettingsDialog::RefreshOverlayControls()
 {
-    // 「配置…」是自绘按钮，可用状态在 Draw 里读总开关；这里触发一次重绘即可
+    // 同步状态关闭时，齿轮配置按钮置灰
+    if (m_hGearButton != nullptr)
+    {
+        ::EnableWindow(m_hGearButton,
+                       core::Settings::Instance().OverlayEnabled() ? TRUE : FALSE);
+    }
     ::InvalidateRect(m_hWnd, nullptr, FALSE);
 }
 
@@ -1047,73 +1283,19 @@ void SettingsDialog::Draw(HDC dc)
         ::SelectObject(dc, oldFont);
     };
 
-    HGDIOBJ oldFont = ::SelectObject(dc, m_fontTitle);
-    ::SetBkMode(dc, TRANSPARENT);
-    ::SetTextColor(dc, kTitleColor);
-
-    RECT titleRect = { Scale(kPadding), Scale(22),
-                       clientRect.right - Scale(kPadding), Scale(54) };
-    ::DrawTextW(dc, kTitleText, -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    ::SelectObject(dc, m_font);
-    ::SetTextColor(dc, kHintColor);
-    RECT subtitleRect = { Scale(kPadding), Scale(56),
-                          clientRect.right - Scale(kPadding), Scale(76) };
-    ::DrawTextW(dc, kSubtitleText, -1, &subtitleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
     // 分组卡片
-    drawCard(82, 242, kViewTitle);
-    drawCard(254, 340, kStartupTitle);
-    drawCard(352, 480, kQuickTitleShort);
-    drawCard(492, 584, kWindowTitleShort);
-    drawCard(596, 770, kSectionTitle);
-    drawCard(782, 914, kOverlayTitle);
+    drawCard(24, 148, kViewTitle);
+    drawCard(160, 232, kStartupTitle);
+    drawCard(244, 312, kWindowTitleShort);
+    drawCard(324, 456, kSectionTitle);
 
+    // 功能设置：下拉框左侧的「启动位置」标签
+    RECT startupLabel = { Scale(kPadding), Scale(196),
+                          Scale(kPadding) + Scale(60), Scale(224) };
     ::SelectObject(dc, m_font);
-    ::SetTextColor(dc, kHintColor);
-
-    RECT viewHint = { Scale(kPadding), Scale(218),
-                      clientRect.right - Scale(kPadding), Scale(238) };
-    ::DrawTextW(dc, L"隐藏/系统项用浅灰显示；改动立即生效。", -1, &viewHint,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    RECT startupHint = { Scale(kPadding), Scale(318),
-                         clientRect.right - Scale(kPadding), Scale(338) };
-    ::DrawTextW(dc, L"点“自定义”会弹出选择窗口，支持此电脑、主文件夹。", -1, &startupHint,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    RECT quickHint = { Scale(kPadding), Scale(452),
-                       clientRect.right - Scale(kPadding), Scale(472) };
-    ::DrawTextW(dc, L"勾选 Win+E 会自动开启后台启动。", -1, &quickHint,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    RECT regHint = { Scale(kPadding), Scale(746),
-                     clientRect.right - Scale(kPadding), Scale(766) };
-    if (m_lastActionFailed)
-    {
-        ::SetTextColor(dc, kErrorColor);
-        ::DrawTextW(dc, kActionFailedText, -1, &regHint,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-    else
-    {
-        ::SetTextColor(dc, kHintColor);
-        ::DrawTextW(dc, L"代理/Listary 需要管理员权限；失败详见日志。", -1, &regHint,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-
-    // 同步状态角标说明
-    RECT overlayHint = { Scale(kPadding), Scale(876),
-                         clientRect.right - Scale(kPadding), Scale(896) };
-    ::SetTextColor(dc, kHintColor);
-    ::DrawTextW(dc, kOverlayHintText, -1, &overlayHint,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    ::SelectObject(dc, oldFont);
-
-    const bool overlayEnabled = core::Settings::Instance().OverlayEnabled();
-    DrawButton(dc, m_overlayConfigRect, kOverlayConfigText,
-               m_hotOverlayConfig, m_pressedOverlayConfig, overlayEnabled);
+    ::SetTextColor(dc, kTitleColor);
+    ::DrawTextW(dc, L"启动位置", -1, &startupLabel,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     DrawButton(dc, m_restoreRect, L"恢复/重置", m_hotRestore, m_pressedRestore, true);
     DrawButton(dc, m_closeRect, L"关闭", m_hotClose, m_pressedClose, true);
@@ -1191,6 +1373,12 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
 
+        if (controlId == kControlIdAllRegister)
+        {
+            OnAllRegisterToggle();
+            return 0;
+        }
+
         if (controlId == kControlIdDefaultManager ||
             controlId == kControlIdProxy ||
             controlId == kControlIdListary)
@@ -1215,6 +1403,12 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
             // 开关变化：释放旧处理器与缓存，下次枚举按新状态重建
             shell::OverlayManager::Instance().Shutdown();
             RefreshOverlayControls();
+            return 0;
+        }
+
+        if (controlId == kControlIdOverlayConfig)
+        {
+            OnOverlayConfigButton();
             return 0;
         }
 

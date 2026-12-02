@@ -5,10 +5,12 @@
 // 「设置」窗口（地址栏右边那个齿轮按钮弹出来的就是这个）。
 //
 // 【四块】
-//   1. 查看选项：右键菜单图标、显示隐藏文件、显示系统文件。
-//   2. 启动位置：此电脑 / 主文件夹 / 自定义文件夹 / 最后一次打开的文件夹。
-//   3. 快速启动：开机后台常驻、接管 Win+E（勾 Win+E 自动勾后台）。
-//   4. 注册与集成：默认文件管理器、System32 代理、Listary 插件、Shell 窗口。
+//   1. 查看：右键菜单图标 + 配置右键入口、同步状态 + 齿轮入口、快捷方式小箭头、
+//      显示隐藏文件 / 显示受保护的系统文件。
+//   2. 功能设置：启动位置下拉框 + 多功能地址栏开关（说明文字在悬停提示里）。
+//   3. 窗口：多标签模式、只允许一个实例。
+//   4. 注册与集成：一键注册三态总开关，联动 6 项——默认管理器、代理、Listary、
+//      Shell 窗口、开机后台、接管 Win+E。
 //
 // 【风格】
 //   和「打开方式」设置窗口一套：无边框客户区、浅灰底、右下角一个自绘关闭按钮。
@@ -21,6 +23,8 @@
 #pragma once
 
 #include <windows.h>
+#include <deque>
+#include <string>
 
 #include "ui/CustomWindow.h"
 
@@ -67,6 +71,9 @@ private:
 
     // 注册类复选框
     void OnRegistrationToggle(int controlId);
+    void OnAllRegisterToggle();
+    bool ApplyRegistrationAction(int controlId, bool want);
+    bool IsRegistrationItemOn(int controlId);   // 读某项当前实际注册/启用状态
     void RefreshRegistrationChecks();
 
     // 同步状态角标：总开关联动配置按钮置灰；点「配置…」打开角标配置窗口
@@ -84,6 +91,7 @@ private:
     void PurgeAllTracesAndExit();
 
     static bool IsChecked(HWND check);
+    static int  GetCheck(HWND check);   // 返回 BST_CHECKED / BST_UNCHECKED / BST_INDETERMINATE
     static void SetChecked(HWND check, bool checked);
 
 private:
@@ -109,9 +117,15 @@ private:
     HWND  m_hCheckProxy = nullptr;
     HWND  m_hCheckListary = nullptr;
     HWND  m_hCheckShellWindow = nullptr;
+    HWND  m_hCheckAllRegister = nullptr;   // 一键注册总开关（三态：全勾/全不勾/半选）
 
-    // 同步状态角标（Overlay）：总开关复选框 + 自绘「配置…」按钮
+    // 悬停被截断的复选框时显示完整文字
+    HWND  m_hTooltip = nullptr;
+    std::deque<std::wstring> m_tipTexts;   // tooltip 文本副本（指针需长期有效）
+
+    // 同步状态角标（Overlay）：总开关复选框 + 原生齿轮配置按钮
     HWND  m_hCheckOverlay = nullptr;
+    HWND  m_hGearButton = nullptr;
     RECT  m_overlayConfigRect = {};
     bool  m_hotOverlayConfig = false;
     bool  m_pressedOverlayConfig = false;
