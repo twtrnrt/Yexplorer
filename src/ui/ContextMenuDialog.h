@@ -85,6 +85,8 @@ private:
     void OnSceneTabClicked(int index);
     // 跨全部四个场景批量勾选 / 取消某一来源（0 经典 / 1 现代）的第三方项。
     void ApplySourceBatch(int source, bool check);
+    // 「隐藏内置项」复选框状态变化：仅刷新本窗口列表显示，不改右键菜单配置。
+    void OnHideBuiltinChanged();
     // 自绘一个场景选项卡按钮。
     void DrawSceneTab(LPDRAWITEMSTRUCT dis);
 
@@ -121,6 +123,7 @@ private:
     HWND m_hSceneTabs[4] = { nullptr, nullptr, nullptr, nullptr };
     HWND m_hCheckClassic = nullptr;
     HWND m_hCheckModern = nullptr;
+    HWND m_hCheckHideBuiltin = nullptr;
     HWND m_hList = nullptr;
     HWND m_hAddProgram = nullptr;
     HWND m_hAddSeparator = nullptr;
@@ -138,6 +141,8 @@ private:
     MenuLayout m_layout;
     MenuScene  m_scene = MenuScene::File;
     std::vector<Row> m_rows;
+    // 仅本窗口是否隐藏内置项及其内置分隔线；默认勾选。只影响列表显示，不改右键菜单配置。
+    bool m_hideBuiltin = true;
     bool m_saved = false;
 };
 

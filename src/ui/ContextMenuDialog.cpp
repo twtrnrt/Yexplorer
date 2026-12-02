@@ -30,7 +30,6 @@ namespace
 
 const wchar_t* const kClassName = L"FileExplorerContextMenuDialog";
 
-const int kIdSceneTab0  = 3001;   // 4 个场景选项卡，序号 = ID - kIdSceneTab0
 const int kIdList       = 3002;
 const int kIdAddProgram = 3003;
 const int kIdUp         = 3004;
@@ -44,6 +43,8 @@ const int kIdAliasEdit  = 3011;
 const int kIdRename     = 3012;
 const int kIdCheckClassic = 3013;  // 一键勾选全部场景的经典第三方项
 const int kIdCheckModern  = 3014;  // 一键勾选全部场景的现代第三方项
+const int kIdCheckHideBuiltin = 3015; // 设置界面隐藏内置项及其分隔线（不影响右键菜单）
+const int kIdSceneTab0  = 3020;   // 4 个场景选项卡，序号 = ID - kIdSceneTab0（独立区间，避开按钮 ID）
 const UINT kMsgCommitAlias = WM_APP + 31;
 const UINT kMsgBeginAlias  = WM_APP + 32;
 
@@ -224,6 +225,14 @@ void ContextMenuDialog::CreateControls()
         0, 0, 10, 26, m_hWnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCheckModern)),
         instance, nullptr);
+    // 仅本窗口隐藏内置项；默认勾选，状态不写配置（会话内有效）。
+    m_hCheckHideBuiltin = ::CreateWindowExW(
+        0, L"BUTTON", L"隐藏内置项",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 10, 26, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCheckHideBuiltin)),
+        instance, nullptr);
+    ::SendMessageW(m_hCheckHideBuiltin, BM_SETCHECK, BST_CHECKED, 0);
 
     m_hList = ::CreateWindowExW(
         WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
@@ -263,7 +272,7 @@ void ContextMenuDialog::CreateControls()
 
     for (HWND control : { m_hSceneTabs[0], m_hSceneTabs[1], m_hSceneTabs[2],
                           m_hSceneTabs[3], m_hCheckClassic, m_hCheckModern,
-                          m_hList,
+                          m_hCheckHideBuiltin, m_hList,
                           m_hAddProgram, m_hAddSeparator, m_hRename, m_hUp, m_hDown,
                           m_hDelete, m_hRestore, m_hSave, m_hCancel })
     {
@@ -289,10 +298,10 @@ void ContextMenuDialog::Layout()
 
     const int width = static_cast<int>(client.right) - padding * 2;
 
-    // 顶部一行：左侧 4 个场景选项卡，右侧「经典 / 现代」批量复选框
+    // 顶部一行：左侧 4 个场景选项卡（间距 1px），右侧三个复选框
     const int tabY = Scale(50);
     const int tabWidth = Scale(112);
-    const int tabGap = Scale(8);
+    const int tabGap = Scale(1);
     int tabX = padding;
     for (int i = 0; i < 4; ++i)
     {
@@ -301,10 +310,14 @@ void ContextMenuDialog::Layout()
     }
 
     const int checkWidth = Scale(76);
-    int checkX = static_cast<int>(client.right) - padding - checkWidth;
-    ::MoveWindow(m_hCheckModern, checkX, tabY + Scale(2), checkWidth, controlHeight, TRUE);
-    checkX -= checkWidth + Scale(16);
-    ::MoveWindow(m_hCheckClassic, checkX, tabY + Scale(2), checkWidth, controlHeight, TRUE);
+    const int hideWidth = Scale(104);
+    const int checkGap = Scale(16);
+    int checkX = static_cast<int>(client.right) - padding;
+    ::MoveWindow(m_hCheckModern, checkX - checkWidth, tabY + Scale(2), checkWidth, controlHeight, TRUE);
+    checkX -= checkWidth + checkGap;
+    ::MoveWindow(m_hCheckClassic, checkX - checkWidth, tabY + Scale(2), checkWidth, controlHeight, TRUE);
+    checkX -= checkWidth + checkGap;
+    ::MoveWindow(m_hCheckHideBuiltin, checkX - hideWidth, tabY + Scale(2), hideWidth, controlHeight, TRUE);
 
     ::MoveWindow(m_hList, padding, listTop, width, listHeight, TRUE);
 
@@ -741,6 +754,18 @@ void ContextMenuDialog::ReloadScene()
         if (it != m_layout.aliases.end()) row.alias = it->second;
     }
 
+    // 仅本窗口隐藏内置项及其内置区分隔线；第三方、手动程序、第三方分隔线保留。
+    // 这里只过滤显示用的 m_rows，不改 m_layout 里的内置清单（右键菜单不受影响）。
+    if (m_hideBuiltin)
+    {
+        m_rows.erase(
+            std::remove_if(m_rows.begin(), m_rows.end(), [](const Row& row) {
+                return row.kind == Row::Kind::Builtin ||
+                       (row.kind == Row::Kind::Separator && row.section == 0);
+            }),
+            m_rows.end());
+    }
+
     ReloadList();
 }
 
@@ -830,6 +855,14 @@ void ContextMenuDialog::Commit()
     const std::wstring sceneKey = SceneKeyOf(m_scene);
 
     std::vector<std::wstring> builtins;
+    // 隐藏内置项时，列表里没有内置行；内置清单沿用原有配置，不据此重建，
+    // 避免把右键菜单里的内置项配置误清空。
+    if (m_hideBuiltin)
+    {
+        const auto existing = m_layout.scenes.find(sceneKey);
+        builtins = (existing != m_layout.scenes.end())
+                       ? existing->second : DefaultMenuOrder(m_scene);
+    }
     std::vector<ThirdPartySelection> third;
     std::vector<CustomAction> actions;
     bool needActionsToken = false;
@@ -894,9 +927,13 @@ void ContextMenuDialog::Commit()
         }
     }
 
-    while (!builtins.empty() && builtins.back() == L"sep")
+    // 重建出来的内置清单才需要折叠首尾多余分隔线；沿用的原清单不做清理。
+    if (!m_hideBuiltin)
     {
-        builtins.pop_back();
+        while (!builtins.empty() && builtins.back() == L"sep")
+        {
+            builtins.pop_back();
+        }
     }
 
     for (const Row& row : m_rows)
@@ -916,13 +953,17 @@ void ContextMenuDialog::Commit()
         }
     }
 
-    // 第三/手动的插入点：在内置属性之前；没有属性就放末尾
-    const size_t actionsPos = std::find(builtins.begin(), builtins.end(), L"actions") - builtins.begin();
-    if (actionsPos < builtins.size())
+    if (!m_hideBuiltin)
     {
-        builtins.erase(builtins.begin() + actionsPos);
+        // 第三/手动的插入点：在内置属性之前；没有属性就放末尾
+        const size_t actionsPos = std::find(builtins.begin(), builtins.end(), L"actions") - builtins.begin();
+        if (actionsPos < builtins.size())
+        {
+            builtins.erase(builtins.begin() + actionsPos);
+        }
     }
-    if (needActionsToken)
+    if (needActionsToken &&
+        std::find(builtins.begin(), builtins.end(), L"actions") == builtins.end())
     {
         auto properties = std::find(builtins.begin(), builtins.end(), L"properties");
         builtins.insert(properties, L"actions");
@@ -948,6 +989,14 @@ void ContextMenuDialog::OnSceneChanged(MenuScene target)
 void ContextMenuDialog::OnSceneTabClicked(int index)
 {
     OnSceneChanged(SceneAtTab(index));
+}
+
+void ContextMenuDialog::OnHideBuiltinChanged()
+{
+    if (m_hAliasEdit != nullptr) CommitAliasEdit();
+    Commit();
+    m_hideBuiltin = ::SendMessageW(m_hCheckHideBuiltin, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    ReloadScene();
 }
 
 // 跨全部四个场景，把探测到的某一来源（0 经典 / 1 现代）第三方项批量勾选或取消。
@@ -1400,6 +1449,9 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
             break;
         case kIdCheckModern:
             ApplySourceBatch(1, ::SendMessageW(m_hCheckModern, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            break;
+        case kIdCheckHideBuiltin:
+            OnHideBuiltinChanged();
             break;
         case kIdAddProgram: AddProgram(); break;
         case kIdAddSeparator: AddSeparator(); break;
