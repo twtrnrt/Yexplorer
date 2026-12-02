@@ -67,8 +67,8 @@ static const UINT kMsgSelectMainName = WM_APP + 102;
 // 延迟改名定时器的 ID（点中已选中同一项后，等一个双击时间再进改名）
 static const UINT_PTR kRenamePendingTimer = 1;
 
-// 改名时间窗口：第一次单击后 1 秒内又点同一行，且不是快速双击，才进改名；超过不算
-static const ULONGLONG kRenameWindowMs = 1000;
+// 改名时间窗口：第一次单击后 2 秒内又点同一行，且不是快速双击，才进改名；超过不算
+static const ULONGLONG kRenameWindowMs = 2000;
 
 // 单行改名框（小图标 / 列表）的宽度 = 文字实际宽 + 这个值。
 // 里面包含：左右内边距各 3px、边框与光标位置约 5px，再按用户要求向右多留 9px。
@@ -2885,10 +2885,10 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                 const ULONGLONG delta = now - m_lastClickTick;
                 const ULONGLONG dblClkMs = static_cast<ULONGLONG>(::GetDoubleClickTime());
 
-                // 只有「双击时间 ～ 1 秒」这一档算非双击的第二次单击：
+                // 只有「双击时间 ～ 2 秒」这一档算非双击的第二次单击：
                 //   · 间隔 ≤ 双击时间：快速双击，等 NM_DBLCLK 打开，不挂改名；
-                //   · 双击时间 < 间隔 ≤ 1 秒：挂定时器兜底，确认不是双击后再进改名；
-                //   · 间隔 > 1 秒：不算，重新记这次点击、开始新一轮计时。
+                //   · 双击时间 < 间隔 ≤ 2 秒：挂定时器兜底，确认不是双击后再进改名；
+                //   · 间隔 > 2 秒：不算，重新记这次点击、开始新一轮计时。
                 const bool withinRenameWindow =
                     singleSelectedHere && m_lastClickItem == hitIndex &&
                     delta > dblClkMs && delta <= kRenameWindowMs;
@@ -2906,7 +2906,7 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                 }
                 else
                 {
-                    // 快速两下 / 超过 1 秒 / 点到别的项：取消可能挂起的改名，重新记点击
+                    // 快速两下 / 超过 2 秒 / 点到别的项：取消可能挂起的改名，重新记点击
                     if (m_pendingRenameItem != -1)
                     {
                         ::KillTimer(m_hWnd, kRenamePendingTimer);
