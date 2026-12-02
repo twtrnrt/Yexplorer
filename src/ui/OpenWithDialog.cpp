@@ -67,8 +67,7 @@ const COLORREF kDefaultTagColor     = RGB(47, 111, 208);    // 「默认」文�
 const COLORREF kXColor             = RGB(120, 125, 132);
 const COLORREF kXHotColor          = RGB(60, 64, 70);
 
-// 圆角框的边框色：和行分隔线同一个浅灰（用户指定 232,235,239）
-const COLORREF kFrameColor    = RGB(232, 235, 239);
+// 底部提示文字灰
 const COLORREF kHintTextColor = RGB(96, 103, 111);
 
 // 行分隔线两端离表格左右边框的距离（用户要求 3 像素，别顶着边框）
@@ -272,11 +271,12 @@ bool OpenWithDialog::CreateDialogWindow()
     const int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
     const int y = ownerRect.top  + ((ownerRect.bottom - ownerRect.top) - height) / 2;
 
-    // 无标题栏、无边框、无系统菜单：外形全部靠面板自绘
+    // 无标题栏、无边框、无系统菜单：外形全部靠面板自绘；
+    // WS_CLIPCHILDREN：父窗重绘时不盖住子列表，减少闪烁
     m_hWnd = ::CreateWindowExW(WS_EX_CONTROLPARENT,
                                kClassName,
                                L"打开方式",
-                               WS_POPUP,
+                               WS_POPUP | WS_CLIPCHILDREN,
                                x, y, width, height,
                                m_hOwner,
                                nullptr,
@@ -299,7 +299,7 @@ void OpenWithDialog::CreateControls()
     // LVS_OWNERDRAWFIXED：整行由我们自己画。
     m_hList = ::CreateWindowExW(
         0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL |
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT | LVS_SINGLESEL |
             LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER | LVS_NOSORTHEADER | LVS_OWNERDRAWFIXED,
         0, 0, 0, 0,
         m_hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kControlIdList)),
@@ -476,9 +476,6 @@ void OpenWithDialog::Draw(HDC dc)
     ::DrawTextW(dc, hint.c_str(), -1, &hintRect,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
-    // ---- 列表外那圈 1px 浅灰框 ----
-    DrawRoundFrame(dc);
-
     // ---- 按钮 ----
     for (int index = 0; index < ButtonCount; ++index)
     {
@@ -582,29 +579,6 @@ void OpenWithDialog::DrawRow(HDC dc, const RECT& rowRect, int index, bool select
     }
 }
 
-// ============================================================================
-// 画列表外面那圈框（直角 1px 线）
-// ============================================================================
-void OpenWithDialog::DrawRoundFrame(HDC dc)
-{
-    if (m_frameRect.right <= m_frameRect.left || m_frameRect.bottom <= m_frameRect.top)
-    {
-        return;
-    }
-
-    ::SetBkMode(dc, TRANSPARENT);
-
-    HPEN pen = ::CreatePen(PS_SOLID, 1, kFrameColor);
-    HGDIOBJ oldPen = ::SelectObject(dc, pen);
-    HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
-
-    ::Rectangle(dc, m_frameRect.left, m_frameRect.top, m_frameRect.right, m_frameRect.bottom);
-
-    ::SelectObject(dc, oldBrush);
-    ::SelectObject(dc, oldPen);
-    ::DeleteObject(pen);
-}
-
 void OpenWithDialog::DrawFlatButton(HDC dc, int index)
 {
     const RECT& rect = m_buttonRects[index];
@@ -646,14 +620,6 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
     switch (msg)
     {
     case WM_CREATE:
-        return 0;
-
-    case WM_SHOWWINDOW:
-        // 第一次显示后捕获鼠标，好判断"在窗外松开"
-        if (wParam != FALSE)
-        {
-            ::SetCapture(m_hWnd);
-        }
         return 0;
 
     case WM_SIZE:
@@ -764,12 +730,6 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
 
     case WM_LBUTTONDOWN:
     {
-        // 确保鼠标捕获在本窗口：这样即使按在窗外，松开消息也会回到本窗判断
-        if (::GetCapture() != m_hWnd)
-        {
-            ::SetCapture(m_hWnd);
-        }
-
         const int x = GET_X_LPARAM(lParam);
         const int y = GET_Y_LPARAM(lParam);
 
@@ -779,29 +739,38 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
             if (rect.right > rect.left && ::PtInRect(&rect, POINT{x, y}))
             {
                 m_pressedButton = index;
+                // 只在按钮上按下才捕获，保证拖到窗外松开能回本窗判定；
+                // 列表区域的鼠标消息归列表自己，不能在这里全局抢捕获
+                ::SetCapture(m_hWnd);
                 ::InvalidateRect(m_hWnd, nullptr, FALSE);
                 return 0;
             }
         }
 
-        // 点在窗内空白处：不记按钮
+        // 点在窗内空白处：不记按钮、不捕获
         m_pressedButton = -1;
         return 0;
     }
 
     case WM_LBUTTONUP:
     {
-        // 松开点换算成屏幕坐标：在窗口外松开即关闭（按下不关，松开才判定）
-        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-        ::ClientToScreen(m_hWnd, &pt);
-        RECT windowRect = {};
-        ::GetWindowRect(m_hWnd, &windowRect);
-
-        if (!::PtInRect(&windowRect, pt))
+        // 只有按钮按下时才捕获了本窗；此时松开点换算成屏幕坐标，
+        // 在窗口外松开即关闭（按下不关，松开才判定）。没捕获时（点列表）
+        // 不在这里处理，列表自己管选中。
+        if (::GetCapture() == m_hWnd)
         {
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ::ClientToScreen(m_hWnd, &pt);
+            RECT windowRect = {};
+            ::GetWindowRect(m_hWnd, &windowRect);
+
             ::ReleaseCapture();
-            ::SendMessageW(m_hWnd, WM_CLOSE, 0, 0);
-            return 0;
+
+            if (!::PtInRect(&windowRect, pt))
+            {
+                ::SendMessageW(m_hWnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
         }
 
         const int x = GET_X_LPARAM(lParam);
@@ -1063,7 +1032,8 @@ void OpenWithDialog::ReloadList()
     }
 
     ::SendMessageW(m_hList, WM_SETREDRAW, TRUE, 0);
-    ::InvalidateRect(m_hList, nullptr, TRUE);
+    // 不擦背景：自绘行会自己铺底色，避免先擦成底色再画造成一闪
+    ::InvalidateRect(m_hList, nullptr, FALSE);
 }
 
 void OpenWithDialog::ReleaseRowIcons()

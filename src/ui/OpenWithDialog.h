@@ -87,7 +87,6 @@ private:
     void CreateControls();
     void Layout();
     void Draw(HDC dc);
-    void DrawRoundFrame(HDC dc);
     void DrawRow(HDC dc, const RECT& rowRect, int index, bool selected);
     void DrawFlatButton(HDC dc, int index);
 
@@ -166,7 +165,7 @@ private:
     HFONT m_font = nullptr;
 
     RECT m_listRect = {};
-    RECT m_frameRect = {};        // 列表外面那圈圆角框（Layout 里算好）
+    RECT m_frameRect = {};        // 列表区域外边界（Layout 里算好，列表贴在内侧）
 };
 
 } // namespace ui
