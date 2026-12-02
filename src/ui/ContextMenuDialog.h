@@ -5,7 +5,7 @@
 // 「自定义右键菜单」配置窗口（单列表版）。
 //
 //   ┌──────────────────────────────────────────────────────────────┐
-//   │ 场景 [单选文件 ▾]   勾选要显示的项；列表顺序就是菜单顺序      │
+//   │ [空白处] [单选文件] [单选文件夹] [多选]        ☐ 经典  ☐ 现代 │
 //   ├──────────────────────────────────────────────────────────────┤
 //   │ ☑ 打开                                                       │
 //   │ ☑ 打开方式                                                   │
@@ -81,7 +81,12 @@ private:
     int  InsertRow(int index, Row row);
     void RemoveRow(int index);
     void Commit();
-    void OnSceneChanged();
+    void OnSceneChanged(MenuScene target);
+    void OnSceneTabClicked(int index);
+    // 跨全部四个场景批量勾选 / 取消某一来源（0 经典 / 1 现代）的第三方项。
+    void ApplySourceBatch(int source, bool check);
+    // 自绘一个场景选项卡按钮。
+    void DrawSceneTab(LPDRAWITEMSTRUCT dis);
 
     void MoveRow(int delta);
     void AddProgram();
@@ -108,12 +113,14 @@ private:
 
     std::wstring SceneKeyOf(MenuScene scene) const;
     std::wstring SceneTitle(MenuScene scene) const;
-    MenuScene SelectedScene() const;
+    // 选项卡序号 → 场景（顺序：空白处 / 单选文件 / 单选文件夹 / 多选）
+    static MenuScene SceneAtTab(int index);
     int SectionOf(const Row& row) const;
 
     HWND m_hOwner = nullptr;
-    HWND m_hSceneLabel = nullptr;
-    HWND m_hSceneCombo = nullptr;
+    HWND m_hSceneTabs[4] = { nullptr, nullptr, nullptr, nullptr };
+    HWND m_hCheckClassic = nullptr;
+    HWND m_hCheckModern = nullptr;
     HWND m_hList = nullptr;
     HWND m_hAddProgram = nullptr;
     HWND m_hAddSeparator = nullptr;

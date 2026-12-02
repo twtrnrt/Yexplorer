@@ -30,7 +30,7 @@ namespace
 
 const wchar_t* const kClassName = L"FileExplorerContextMenuDialog";
 
-const int kIdSceneCombo = 3001;
+const int kIdSceneTab0  = 3001;   // 4 个场景选项卡，序号 = ID - kIdSceneTab0
 const int kIdList       = 3002;
 const int kIdAddProgram = 3003;
 const int kIdUp         = 3004;
@@ -42,6 +42,8 @@ const int kIdCancel     = 3009;
 const int kIdAddSeparator = 3010;
 const int kIdAliasEdit  = 3011;
 const int kIdRename     = 3012;
+const int kIdCheckClassic = 3013;  // 一键勾选全部场景的经典第三方项
+const int kIdCheckModern  = 3014;  // 一键勾选全部场景的现代第三方项
 const UINT kMsgCommitAlias = WM_APP + 31;
 const UINT kMsgBeginAlias  = WM_APP + 32;
 
@@ -198,15 +200,30 @@ void ContextMenuDialog::CreateControls()
         return control;
     };
 
-    m_hSceneLabel = ::CreateWindowExW(
-        0, L"STATIC", L"场景：", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        0, 0, 10, 10, m_hWnd, nullptr, instance, nullptr);
+    // 4 个场景选项卡（owner-draw 自绘，选中态由当前 m_scene 决定）
+    for (int i = 0; i < 4; ++i)
+    {
+        m_hSceneTabs[i] = ::CreateWindowExW(
+            0, L"BUTTON", nullptr,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 10, 30, m_hWnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSceneTab0 + i)),
+            instance, nullptr);
+    }
 
-    m_hSceneCombo = ::CreateWindowExW(
-        0, L"COMBOBOX", nullptr,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        0, 0, 10, 200, m_hWnd,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSceneCombo)), instance, nullptr);
+    // 右侧两个一键批量勾选复选框：经典 / 现代（跨全部场景）
+    m_hCheckClassic = ::CreateWindowExW(
+        0, L"BUTTON", L"经典",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 10, 26, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCheckClassic)),
+        instance, nullptr);
+    m_hCheckModern = ::CreateWindowExW(
+        0, L"BUTTON", L"现代",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 10, 26, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCheckModern)),
+        instance, nullptr);
 
     m_hList = ::CreateWindowExW(
         WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
@@ -244,15 +261,9 @@ void ContextMenuDialog::CreateControls()
     ::SendMessageW(m_hList, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                    LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
-    for (MenuScene scene : { MenuScene::Background, MenuScene::File,
-                             MenuScene::Folder, MenuScene::Multiple })
-    {
-        ::SendMessageW(m_hSceneCombo, CB_ADDSTRING, 0,
-                       reinterpret_cast<LPARAM>(SceneTitle(scene).c_str()));
-    }
-    ::SendMessageW(m_hSceneCombo, CB_SETCURSEL, 1, 0);
-
-    for (HWND control : { m_hSceneLabel, m_hSceneCombo, m_hList,
+    for (HWND control : { m_hSceneTabs[0], m_hSceneTabs[1], m_hSceneTabs[2],
+                          m_hSceneTabs[3], m_hCheckClassic, m_hCheckModern,
+                          m_hList,
                           m_hAddProgram, m_hAddSeparator, m_hRename, m_hUp, m_hDown,
                           m_hDelete, m_hRestore, m_hSave, m_hCancel })
     {
@@ -278,9 +289,23 @@ void ContextMenuDialog::Layout()
 
     const int width = static_cast<int>(client.right) - padding * 2;
 
-    ::MoveWindow(m_hSceneLabel, padding, Scale(54), Scale(56), controlHeight, TRUE);
-    ::MoveWindow(m_hSceneCombo, padding + Scale(58), Scale(50),
-                 Scale(240), Scale(200), TRUE);
+    // 顶部一行：左侧 4 个场景选项卡，右侧「经典 / 现代」批量复选框
+    const int tabY = Scale(50);
+    const int tabWidth = Scale(112);
+    const int tabGap = Scale(8);
+    int tabX = padding;
+    for (int i = 0; i < 4; ++i)
+    {
+        ::MoveWindow(m_hSceneTabs[i], tabX, tabY, tabWidth, controlHeight, TRUE);
+        tabX += tabWidth + tabGap;
+    }
+
+    const int checkWidth = Scale(76);
+    int checkX = static_cast<int>(client.right) - padding - checkWidth;
+    ::MoveWindow(m_hCheckModern, checkX, tabY + Scale(2), checkWidth, controlHeight, TRUE);
+    checkX -= checkWidth + Scale(16);
+    ::MoveWindow(m_hCheckClassic, checkX, tabY + Scale(2), checkWidth, controlHeight, TRUE);
+
     ::MoveWindow(m_hList, padding, listTop, width, listHeight, TRUE);
 
     int x = padding;
@@ -349,9 +374,8 @@ std::wstring ContextMenuDialog::SceneTitle(MenuScene scene) const
     return L"单选文件";
 }
 
-MenuScene ContextMenuDialog::SelectedScene() const
+MenuScene ContextMenuDialog::SceneAtTab(int index)
 {
-    const int index = static_cast<int>(::SendMessageW(m_hSceneCombo, CB_GETCURSEL, 0, 0));
     switch (index)
     {
     case 0: return MenuScene::Background;
@@ -909,12 +933,108 @@ void ContextMenuDialog::Commit()
     m_layout.actions = std::move(actions);
 }
 
-void ContextMenuDialog::OnSceneChanged()
+void ContextMenuDialog::OnSceneChanged(MenuScene target)
 {
     if (m_hAliasEdit != nullptr) CommitAliasEdit();
     Commit();
-    m_scene = SelectedScene();
+    if (m_scene == target) return;
+    m_scene = target;
     ReloadScene();
+
+    // 选项卡选中态变化，重绘四个按钮
+    for (HWND tab : m_hSceneTabs) ::InvalidateRect(tab, nullptr, FALSE);
+}
+
+void ContextMenuDialog::OnSceneTabClicked(int index)
+{
+    OnSceneChanged(SceneAtTab(index));
+}
+
+// 跨全部四个场景，把探测到的某一来源（0 经典 / 1 现代）第三方项批量勾选或取消。
+//   check=true ：补齐该来源在各场景出现的第三方项（已勾的保留，未配置的追加）；
+//   check=false：移除该来源的条目，另一来源、内置项、手动程序、分隔线都不动。
+void ContextMenuDialog::ApplySourceBatch(int source, bool check)
+{
+    if (m_hAliasEdit != nullptr) CommitAliasEdit();
+
+    static const MenuScene kAllScenes[] = {
+        MenuScene::Background, MenuScene::File,
+        MenuScene::Folder, MenuScene::Multiple };
+
+    for (MenuScene scene : kAllScenes)
+    {
+        const std::wstring sceneKey = SceneKeyOf(scene);
+        const unsigned sceneBit = 1u << static_cast<unsigned>(scene);
+        auto& list = m_layout.thirdParty[sceneKey];
+
+        if (check)
+        {
+            for (const shell::AppSourceRow& app : shell::CachedAppSourceRows())
+            {
+                if (static_cast<int>(app.source) != source) continue;
+                if ((app.scenes & sceneBit) == 0) continue;
+
+                const bool exists = std::any_of(
+                    list.begin(), list.end(),
+                    [&app](const ThirdPartySelection& sel) { return sel.key == app.key; });
+                if (exists) continue;
+
+                ThirdPartySelection selection;
+                selection.key = app.key;
+                selection.appName = app.appName;
+                selection.source = source;
+                list.push_back(std::move(selection));
+            }
+        }
+        else
+        {
+            list.erase(
+                std::remove_if(list.begin(), list.end(),
+                    [source](const ThirdPartySelection& sel) {
+                        return sel.source == source;
+                    }),
+                list.end());
+        }
+    }
+
+    ReloadScene();
+}
+
+// 自绘一个场景选项卡：选中项白底深字 + 底部蓝色指示条；未选中浅灰底灰字。
+void ContextMenuDialog::DrawSceneTab(LPDRAWITEMSTRUCT dis)
+{
+    if (dis == nullptr || dis->hDC == nullptr) return;
+
+    const int index = static_cast<int>(dis->CtlID) - kIdSceneTab0;
+    const bool active = (SceneAtTab(index) == m_scene);
+    const RECT rc = dis->rcItem;
+
+    const COLORREF fill = active ? RGB(255, 255, 255) : RGB(244, 245, 247);
+    const COLORREF textColor = active ? RGB(32, 32, 32) : RGB(96, 103, 111);
+
+    HBRUSH brush = ::CreateSolidBrush(fill);
+    ::FillRect(dis->hDC, &rc, brush);
+    ::DeleteObject(brush);
+
+    if (active)
+    {
+        HPEN pen = ::CreatePen(PS_SOLID, Scale(2), RGB(0, 103, 192));
+        HPEN oldPen = static_cast<HPEN>(::SelectObject(dis->hDC, pen));
+        ::MoveToEx(dis->hDC, rc.left, rc.bottom - Scale(1), nullptr);
+        ::LineTo(dis->hDC, rc.right, rc.bottom - Scale(1));
+        ::SelectObject(dis->hDC, oldPen);
+        ::DeleteObject(pen);
+    }
+
+    RECT textRc = rc;
+    textRc.left += Scale(10);
+    textRc.right -= Scale(10);
+    ::SetBkMode(dis->hDC, TRANSPARENT);
+    ::SetTextColor(dis->hDC, textColor);
+    HGDIOBJ oldFont = ::SelectObject(dis->hDC, m_font);
+    ::DrawTextW(dis->hDC, SceneTitle(SceneAtTab(index)).c_str(), -1, &textRc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    ::SelectObject(dis->hDC, oldFont);
 }
 
 // ============================================================================
@@ -1243,6 +1363,18 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         break;
     }
 
+    case WM_DRAWITEM:
+    {
+        auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (dis != nullptr && dis->CtlID >= kIdSceneTab0 &&
+            dis->CtlID < kIdSceneTab0 + 4)
+        {
+            DrawSceneTab(dis);
+            return TRUE;
+        }
+        break;
+    }
+
     case kMsgBeginAlias:
         BeginAliasEdit();
         return 0;
@@ -1252,9 +1384,10 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
 
-        if (id == kIdSceneCombo && code == CBN_SELCHANGE)
+        // 选项卡按钮：点击即切换场景（owner-draw 按钮，不依赖通知码）
+        if (id >= kIdSceneTab0 && id < kIdSceneTab0 + 4)
         {
-            OnSceneChanged();
+            OnSceneTabClicked(id - kIdSceneTab0);
             return 0;
         }
 
@@ -1262,6 +1395,12 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
         switch (id)
         {
+        case kIdCheckClassic:
+            ApplySourceBatch(0, ::SendMessageW(m_hCheckClassic, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            break;
+        case kIdCheckModern:
+            ApplySourceBatch(1, ::SendMessageW(m_hCheckModern, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            break;
         case kIdAddProgram: AddProgram(); break;
         case kIdAddSeparator: AddSeparator(); break;
         case kIdRename:     BeginAliasEdit(); break;
