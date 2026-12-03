@@ -99,6 +99,15 @@ void CustomWindow::RunModalLoop(HWND owner, HWND focusAfterShow, bool disableOwn
             break;
         }
 
+        // ESC 兜底：焦点落在原生子控件（列表 / 复选框 / 下拉框）上时，ESC 被子控件
+        // 接走，父窗口自己的 WM_KEYDOWN 收不到。这里在消息分发前统一兜一道：
+        // 派生类没有声明要自己处理 ESC 时，直接给本窗口发 WM_CLOSE 关闭。
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && !EscHandledLocally())
+        {
+            ::PostMessageW(m_hWnd, WM_CLOSE, 0, 0);
+            continue;
+        }
+
         if (!::IsDialogMessageW(m_hWnd, &msg))
         {
             ::TranslateMessage(&msg);

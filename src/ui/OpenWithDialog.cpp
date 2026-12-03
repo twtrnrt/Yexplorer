@@ -806,8 +806,11 @@ LRESULT OpenWithDialog::HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lPar
         return 1;   // 背景在 WM_PAINT 里画，这里返回真避免闪烁
 
     case WM_ACTIVATE:
-        // 失焦兜底：切到别的程序就关闭（等同点关闭，不打开、不改默认）
-        if (LOWORD(wParam) == WA_INACTIVE)
+        // 失焦兜底：切到别的程序就关闭（等同点关闭，不打开、不改默认）。
+        // 例外：正在弹自己的子对话框（系统"选择程序"文件框等）期间不关——
+        // 子框成为激活窗会让本窗失焦，此时若销毁 owner，子框返回后访问已销毁
+        // 的窗口句柄/列表会崩（见 m_showingChild）。
+        if (LOWORD(wParam) == WA_INACTIVE && !m_showingChild)
         {
             ::PostMessageW(m_hWnd, WM_CLOSE, 0, 0);
         }
@@ -1240,7 +1243,13 @@ void OpenWithDialog::OnAddProgram()
     dialog.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
                          OFN_HIDEREADONLY;
 
-    if (::GetOpenFileNameW(&dialog) == FALSE)
+    // 弹系统文件框期间抑制失焦自动关闭：子框成为激活窗口会让本窗收到失焦消息，
+    // 标志置真期间不发 WM_CLOSE；无论选中、取消还是失败，返回后都先复位再走分支。
+    m_showingChild = true;
+    const BOOL opened = ::GetOpenFileNameW(&dialog);
+    m_showingChild = false;
+
+    if (opened == FALSE)
     {
         return;
     }

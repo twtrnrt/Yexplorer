@@ -37,6 +37,11 @@ protected:
     // 用不到窗口句柄的派生类可以不写参数名。
     virtual LRESULT HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) = 0;
 
+    // ESC 是否由本窗口自己处理（默认 false：ESC 直接关闭对话框）。
+    // 派生类若有正在编辑、需要用 ESC 取消编辑的子控件，覆写并在编辑态返回 true，
+    // 让模态循环不要抢先把对话框关掉。
+    virtual bool EscHandledLocally() const { return false; }
+
     // 注册窗口类。一律不刷背景（自绘窗口自己负责 WM_ERASEBKGND / WM_PAINT）。
     // 类已经注册过（ERROR_CLASS_ALREADY_EXISTS）也算成功——多窗口/重复调用都安全。
     static bool RegisterWindowClass(const wchar_t* className, HINSTANCE instance,

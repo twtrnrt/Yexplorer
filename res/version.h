@@ -33,7 +33,7 @@
 
 #define YEXP_VER_MAJOR 2
 #define YEXP_VER_MINOR 3
-#define YEXP_VER_PATCH 1
+#define YEXP_VER_PATCH 2
 #define YEXP_VER_BUILD 0
 
-#define YEXP_VER_STRING "2.3.1.0"
+#define YEXP_VER_STRING "2.3.2.0"

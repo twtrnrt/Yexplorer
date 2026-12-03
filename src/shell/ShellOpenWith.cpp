@@ -451,6 +451,161 @@ void AddUnique(std::vector<core::OpenWithItem>& list,
     list.push_back(std::move(candidate));
 }
 
+// ---------------------------------------------------------------------------
+// 系统关联接口补充枚举（SHAssocEnumHandlers）
+//
+// 背景：上面注册表五路只能拿到"在注册表里登记过经典关联"的程序；有些新版
+// 安装软件只在系统 Shell 关联里登记，注册表五路查不到，结果就是系统的
+// 「打开方式」里有、咱们列表里没有。这一路直接问 Shell 要名单来补齐。
+//
+// 方案甲范围：只收普通 Win32 程序（能落到磁盘 exe 全路径的）。打包应用
+// （画图 / 照片 / 商店记事本，exe 在 WindowsApps 下、图标是
+// `@{包?ms-resource://…}` 资源引用）不在这一路收，仍走上面注册表的 uwp
+// 分支——离开包身份直接 CreateProcess 会打不开。
+//
+// 线程：依赖主线程已有的 STA（OleInitialize），这里不再重复初始化 COM。
+// ---------------------------------------------------------------------------
+
+// 判断像不像一个 exe 全路径（带盘符、带目录分隔）
+bool LooksLikeExeFullPath(const std::wstring& text)
+{
+    if (text.size() < 3 || text[1] != L':')
+    {
+        return false;
+    }
+    return text.find(L'\\') != std::wstring::npos;
+}
+
+// 去掉字符串首尾的空白和引号
+std::wstring TrimQuotes(const std::wstring& text)
+{
+    const size_t begin = text.find_first_not_of(L" \t\"");
+    if (begin == std::wstring::npos)
+    {
+        return std::wstring();
+    }
+    const size_t end = text.find_last_not_of(L" \t\"");
+    return text.substr(begin, end - begin + 1);
+}
+
+// 从图标位置串里拆 exe 路径。
+// 经典程序形态：`C:\…\app.exe #0`；打包应用形态：`@{包全名?ms-resource://…}`（返回空）。
+std::wstring ExePathFromIconLocation(const std::wstring& iconLocation)
+{
+    std::wstring text = TrimQuotes(iconLocation);
+    if (text.empty() || text[0] == L'@')
+    {
+        return std::wstring();   // 打包应用资源引用，方案甲不处理
+    }
+
+    // 去掉末尾 ` #序号`
+    const size_t hashPos = text.find(L'#');
+    if (hashPos != std::wstring::npos)
+    {
+        text = text.substr(0, hashPos);
+    }
+
+    return TrimQuotes(text);
+}
+
+// 路径是否属于打包应用安装目录（WindowsApps）
+bool IsPackagedAppPath(const std::wstring& exePath)
+{
+    const std::wstring lowered = ToLower(exePath);
+    return lowered.find(L"\\windowsapps\\") != std::wstring::npos;
+}
+
+// 调系统 Shell 关联接口枚举处理器，把普通 Win32 程序并入候选列表
+void AddFromAssocHandlers(const std::wstring& extension,
+                          std::vector<core::OpenWithItem>& list,
+                          std::unordered_set<std::wstring>& seen)
+{
+    IEnumAssocHandlers* enumerator = nullptr;
+    const HRESULT hrEnum = ::SHAssocEnumHandlers(extension.c_str(), ASSOC_FILTER_NONE,
+                                                 &enumerator);
+    if (FAILED(hrEnum) || enumerator == nullptr)
+    {
+        return;
+    }
+
+    for (;;)
+    {
+        IAssocHandler* handler = nullptr;
+        ULONG fetched = 0;
+        const HRESULT hrNext = enumerator->Next(1, &handler, &fetched);
+        if (hrNext != S_OK || fetched == 0 || handler == nullptr)
+        {
+            break;
+        }
+
+        // 接口出参字符串都由 COM 分配，用完必须 CoTaskMemFree
+        PWSTR pszName  = nullptr;
+        PWSTR pszUi    = nullptr;
+        PWSTR pszIcon  = nullptr;
+        int   iconIndex = 0;
+
+        handler->GetName(&pszName);
+        handler->GetUIName(&pszUi);
+        handler->GetIconLocation(&pszIcon, &iconIndex);
+
+        // 定 exe 路径：Name 本身是全路径就用它；否则从图标位置兜底拆
+        std::wstring exePath;
+        if (pszName != nullptr && LooksLikeExeFullPath(pszName))
+        {
+            exePath = pszName;
+        }
+        else
+        {
+            exePath = ExePathFromIconLocation(pszIcon != nullptr ? pszIcon : L"");
+        }
+
+        // 显示名：UIName 优先；是间接串就交给系统解析；都不行再回退 exe 文件描述
+        std::wstring uiName;
+        if (pszUi != nullptr)
+        {
+            uiName = ResolveIndirectString(pszUi);
+        }
+
+        // 释放 COM 字符串
+        if (pszName != nullptr)
+        {
+            ::CoTaskMemFree(pszName);
+        }
+        if (pszUi != nullptr)
+        {
+            ::CoTaskMemFree(pszUi);
+        }
+        if (pszIcon != nullptr)
+        {
+            ::CoTaskMemFree(pszIcon);
+        }
+
+        // 方案甲过滤：打包应用、路径不合法、磁盘上不存在的一律不收
+        if (exePath.empty() || !LooksLikeExeFullPath(exePath) ||
+            IsPackagedAppPath(exePath))
+        {
+            handler->Release();
+            continue;
+        }
+        if (::GetFileAttributesW(exePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+        {
+            handler->Release();
+            continue;
+        }
+
+        core::OpenWithItem item;
+        item.kind = L"exe";
+        item.path = exePath;
+        item.name = uiName.empty() ? DisplayNameOfExe(exePath) : uiName;
+        // 接口不给命令行模板，args 留空；启动时按"直接接文件路径"处理
+
+        handler->Release();
+        AddUnique(list, seen, std::move(item));
+    }
+
+    enumerator->Release();
+}
+
 // 浏览器家族：路径要正斜杠、不带 file:///、不做百分号编码
 bool LooksLikeBrowser(const std::wstring& exePath)
 {
@@ -703,6 +858,10 @@ std::vector<core::OpenWithItem> EnumerateCandidates(const std::wstring& extensio
             }
         }
     }
+
+    // ---- 6. 系统 Shell 关联接口：补注册表五路查不到的普通 Win32 程序 ----
+    // 打包应用在这一路被过滤，仍由上面的注册表 uwp 分支处理。
+    AddFromAssocHandlers(extension, list, seen);
 
     Logger::Info(L"打开方式候选：扩展名=" + extension + L"，共 " +
                  std::to_wstring(list.size()) + L" 个程序");

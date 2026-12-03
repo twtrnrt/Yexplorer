@@ -89,6 +89,9 @@ public:
 private:
     LRESULT HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) override;
 
+    // 正在改名编辑时 ESC 由编辑框自己用来取消编辑，不触发关窗；其余时候 ESC 关窗
+    bool EscHandledLocally() const override { return m_editRow >= 0; }
+
     static bool EnsureClassRegistered();
 
     bool CreateDialogWindow();

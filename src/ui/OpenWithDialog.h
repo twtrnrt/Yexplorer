@@ -149,6 +149,11 @@ private:
     // （压缩包双击时传 true）
     bool                m_preferSelf = false;
 
+    // 正在弹出本窗口自己的子对话框（如系统"选择程序"文件框）期间置 true。
+    // 这段时间收到失焦消息不能自动关窗：子框成为激活窗口会让本窗失焦，
+    // 若照旧发 WM_CLOSE，owner 会被销毁，子框返回后再访问已销毁的窗口就会崩。
+    bool                m_showingChild = false;
+
     core::OpenWithEntry m_entry;              // 工作副本（关闭时写回配置）
 
     // 每一行的 24px 图标（ReloadList 时从 32px 那一档缩出来，自绘行时直接用）

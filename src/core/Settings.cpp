@@ -957,7 +957,9 @@ std::wstring Settings::ResolveStartupPath() const
 
     case StartupLocation::LastFolder:
     default:
-        return m_lastFolder.empty() ? std::wstring(shell::kHomeFolderPath) : m_lastFolder;
+        // 口径 B：有上次目录就回上次目录；全新首次运行（还没记住任何目录）默认进此电脑，
+        // 而不是主文件夹。一旦浏览过记下目录，下次仍回到上次目录。
+        return m_lastFolder.empty() ? std::wstring(shell::kThisPcPath) : m_lastFolder;
     }
 }
 
