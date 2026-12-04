@@ -9172,11 +9172,15 @@ void MainWindow::OnEnumerationDone()
     m_currentIsContainer    = result->isContainer;
 
     // 按当前排序状态排一遍（默认名称升序）
+    // 2.4 卡顿排查：主线程各段计时，定位"窗口出来但内容卡住"堵在哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+
     std::sort(result->entries.begin(), result->entries.end(),
               [this](const shell::ShellEntry& left, const shell::ShellEntry& right)
               {
                   return CompareEntries(left, right, m_sortColumn, m_sortAscending);
               });
+    const auto tSort = std::chrono::steady_clock::now();
     m_fileListView.SetSortState(m_sortColumn, m_sortAscending);
 
     // ------------------------------------------------------------
@@ -9236,6 +9240,7 @@ void MainWindow::OnEnumerationDone()
         // 要按普通目录自己的那份恢复，否则会被带跑。
         ApplyViewMode(static_cast<FileListView::ViewMode>(m_globalViewMode), false);
     }
+    const auto tView = std::chrono::steady_clock::now();
 
     // ------------------------------------------------------------
     // 如果是"粘贴完成后的那次刷新"，把新出现的项选中（和资源管理器一致）
@@ -9263,6 +9268,7 @@ void MainWindow::OnEnumerationDone()
     }
 
     m_fileListView.MergeResult(result);   // 最小范围更新，只重绘变化的部分
+    const auto tFill = std::chrono::steady_clock::now();
 
     // 切标签带过来的选中/滚动位置：等结果到了再恢复
     if (!m_pendingSelection.empty())
@@ -9365,6 +9371,19 @@ void MainWindow::OnEnumerationDone()
                  L"（文件夹 " + std::to_wstring(result->folderCount) +
                  L"，文件 " + std::to_wstring(result->fileCount) +
                  L"），耗时 " + std::to_wstring(static_cast<int>(elapsedMs)) + L" ms");
+
+    // 2.4 卡顿排查：主线程各段耗时（排序 / 视图切换 / 列表填充 / 收尾）
+    {
+        const auto tNow = std::chrono::steady_clock::now();
+        auto ms = [](const std::chrono::steady_clock::time_point& a,
+                     const std::chrono::steady_clock::time_point& b)
+        {
+            return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+        };
+        Logger::Info(L"[主线程分段] 排序=" + ms(tEnter, tSort) + L"ms，视图=" + ms(tSort, tView) +
+                     L"ms，填充=" + ms(tView, tFill) + L"ms，收尾=" + ms(tFill, tNow) +
+                     L"ms，合计=" + ms(tEnter, tNow) + L"ms");
+    }
 
     // 枚举成功：开始盯着这个目录，别的程序改动它时自动刷新
     // （已经在盯同一个目录的话内部会直接返回，不会反复拆建线程）

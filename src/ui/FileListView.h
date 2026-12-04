@@ -317,7 +317,7 @@ private:
     }
 
     // 算某一项该用哪个图标索引（绘图和回调共用一套逻辑）
-    int IconIndexForEntry(const shell::ShellEntry& entry) const;
+    int IconIndexForEntry(const shell::ShellEntry& entry);
 
     // 后台图标取好了（收到 shell::kMessageIconReady）：把结果塞进图像列表并重画
     void OnIconsReady();
@@ -423,4 +423,9 @@ private:
 
     // 当前视图模式（默认详细信息，和资源管理器打开普通文件夹时一致）
     ViewMode                  m_viewMode = ViewMode::Details;
+
+    // 2.4 卡顿排查：取图标累计（次数 / 总耗时 ms / 最大单次 ms）。都在主线程，普通成员即可。
+    long long                 m_iconIndexCalls = 0;
+    long long                 m_iconIndexTotalMs = 0;
+    long long                 m_iconIndexMaxMs = 0;
 };

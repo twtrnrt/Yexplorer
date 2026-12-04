@@ -20,6 +20,7 @@
 #include <uxtheme.h>   // SetWindowTheme / OpenThemeData / DrawThemeBackground
 #include <vssym32.h>  // 主题部件、状态、属性常量（LVP_LISTITEM、LISS_SELECTED、TMT_TEXTCOLOR）
 #include <algorithm>
+#include <chrono>
 #include <cwctype>   // towlower
 #include <unordered_map>   // 角标补齐时按路径找行号
 
@@ -426,17 +427,16 @@ void FileListView::SetViewMode(ViewMode mode)
         const auto smallList = m_iconCache->ImageList(shell::IconCache::IconSize::Small);
         const auto largeList = m_iconCache->ImageList(shell::IconCache::IconSize::Large);
 
-        const bool useLargeList = (mode == ViewMode::LargeIcon || mode == ViewMode::Tiles ||
-                                   mode == ViewMode::Icon96 || mode == ViewMode::Icon128 ||
-                                   mode == ViewMode::Icon256);
+        // 按当前档位取对应列表：96/128/256 各挂各的。
+        // 不能再统一塞 48 大列表——后台追加进 96/128/Jumbo 列表的槽位号，
+        // 在 48 列表里对不上，会显示成别的系统图标或空白。
+        auto normalList = m_iconCache->ImageList(CurrentIconSize());
+        if (normalList == nullptr) normalList = largeList;   // 该档列表建失败 → 退回 48
+        if (normalList == nullptr) normalList = smallList;   // 再不行退回 16
 
-        if (useLargeList && largeList != nullptr)
+        if (normalList != nullptr)
         {
-            ListView_SetImageList(m_hWnd, largeList, LVSIL_NORMAL);
-        }
-        else if (smallList != nullptr)
-        {
-            ListView_SetImageList(m_hWnd, smallList, LVSIL_NORMAL);
+            ListView_SetImageList(m_hWnd, normalList, LVSIL_NORMAL);
         }
 
         if (smallList != nullptr)
@@ -737,8 +737,33 @@ namespace
     }
 }
 
-int FileListView::IconIndexForEntry(const shell::ShellEntry& entry) const
+int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
 {
+    // 2.4 卡顿排查：本次取图标计时，析构时累计；单次 ≥8ms 单独打一条告警，定位是哪类项卡住
+    const auto tIcon0 = std::chrono::steady_clock::now();
+    struct ScopedRecord
+    {
+        FileListView& self;
+        const shell::ShellEntry& entry;
+        std::chrono::steady_clock::time_point start;
+        ScopedRecord(FileListView& s, const shell::ShellEntry& e,
+                     std::chrono::steady_clock::time_point t)
+            : self(s), entry(e), start(t) {}
+        ~ScopedRecord()
+        {
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count();
+            self.m_iconIndexCalls++;
+            self.m_iconIndexTotalMs += ms;
+            if (ms > self.m_iconIndexMaxMs) self.m_iconIndexMaxMs = ms;
+            if (ms >= 8)
+            {
+                Logger::Warn(L"[取图标偏慢] " + entry.name + L"，耗时 " +
+                             std::to_wstring(ms) + L" ms");
+            }
+        }
+    } record(*this, entry, tIcon0);
+
     if (m_iconCache == nullptr)
     {
         return 0;
@@ -1287,6 +1312,18 @@ void FileListView::SetResult(std::shared_ptr<shell::EnumerateResult> result)
     {
         m_result = std::move(result);
         return;
+    }
+
+    // 2.4 排查：上一屏取图标的累计耗时，进新目录前打出来再清零
+    if (m_iconIndexCalls > 0)
+    {
+        const long long avg = (m_iconIndexCalls > 0) ? (m_iconIndexTotalMs / m_iconIndexCalls) : 0;
+        Logger::Info(L"[取图标累计] 次数=" + std::to_wstring(m_iconIndexCalls) +
+                     L"，合计=" + std::to_wstring(m_iconIndexTotalMs) + L"ms，平均=" +
+                     std::to_wstring(avg) + L"ms，最大单次=" + std::to_wstring(m_iconIndexMaxMs) + L"ms");
+        m_iconIndexCalls    = 0;
+        m_iconIndexTotalMs  = 0;
+        m_iconIndexMaxMs    = 0;
     }
 
     // 换目录 / 重扫时如果还有平铺的改名框挂着，先取消掉（旧行号马上就对不上了）
