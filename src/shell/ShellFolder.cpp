@@ -845,6 +845,7 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
 
         // 逐项各步骤累计耗时（毫秒）与最慢项，用于首屏卡顿定位
         double msIsFolder = 0, msName = 0, msExtra = 0, msDrive = 0;
+        double msNext = 0, msAttr = 0, msRealAttr = 0, msHidden = 0, msSystemItem = 0;
         double msSlowest = 0;
         std::wstring slowestName;
 
@@ -858,8 +859,19 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
         LPITEMIDLIST childPidl = nullptr;
         ULONG fetched = 0;
 
-        while (enumList->Next(1, &childPidl, &fetched) == S_OK && fetched == 1)
+        while (true)
         {
+            // Next() 单独计时：枚举器是惰性的，对掉线/网络盘首次 Next 可能就在内部探测超时
+            auto tNext = std::chrono::steady_clock::now();
+            const HRESULT hrNext = enumList->Next(1, &childPidl, &fetched);
+            msNext += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tNext).count();
+            if (hrNext != S_OK || fetched != 1)
+            {
+                break;
+            }
+            const auto tItemEnter = std::chrono::steady_clock::now();
+
             // 取消检查：用户切了目录就尽快退出，别把磁盘拖死
             if (token != nullptr && token->IsCancelled())
             {
@@ -887,8 +899,11 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 PCUITEMID_CHILD attributeTarget = childPidl;
                 SFGAOF          attrs           = SFGAO_HIDDEN | SFGAO_SYSTEM;
 
+                auto tAttr = std::chrono::steady_clock::now();
                 if (SUCCEEDED(folder->GetAttributesOf(1, &attributeTarget, &attrs)))
                 {
+                    msAttr += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tAttr).count();
                     isHidden     = (attrs & SFGAO_HIDDEN) != 0;
                     isSystemFile = (attrs & SFGAO_SYSTEM) != 0;
 
@@ -902,6 +917,11 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                         fetched   = 0;
                         continue;
                     }
+                }
+                else
+                {
+                    msAttr += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tAttr).count();
                 }
             }
 
@@ -925,15 +945,6 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             FillExtraInfo(folder.get(), childPidl, entry);
             msExtra += std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tStep2).count();
-
-            // 记录单项最慢的条目（首屏卡顿时看是哪一项拖住了整批）
-            const double itemMs = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - tStep0).count();
-            if (itemMs > msSlowest)
-            {
-                msSlowest = itemMs;
-                slowestName = entry.name;
-            }
 
             // ----------------------------------------------------------
             // 校正「显示语义」：Shell 说是容器，但磁盘上其实是文件
@@ -961,7 +972,10 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             if ((entry.canEnter || extensionIsContainer) &&
                 !entry.fullPath.empty() && IsFileSystemPath(entry.fullPath))
             {
+                auto tReal = std::chrono::steady_clock::now();
                 realAttributes = ::GetFileAttributesW(WithLongPathPrefix(entry.fullPath).c_str());
+                msRealAttr += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - tReal).count();
 
                 if (realAttributes != INVALID_FILE_ATTRIBUTES &&
                     (realAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
@@ -1004,10 +1018,13 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             {
                 // 上面校正 isFolder 时可能已经问过一次了，能复用就复用，
                 // 别对同一个路径重复查两次磁盘
+                auto tHidden = std::chrono::steady_clock::now();
                 const DWORD fileAttributes = (realAttributes != INVALID_FILE_ATTRIBUTES)
                                                  ? realAttributes
                                                  : ::GetFileAttributesW(
                                                        WithLongPathPrefix(entry.fullPath).c_str());
+                msHidden += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - tHidden).count();
 
                 if (fileAttributes != INVALID_FILE_ATTRIBUTES)
                 {
@@ -1031,7 +1048,10 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
 
             // 「主文件夹」里要把"系统项"和"桌面上的东西"分开排，先把标记算出来。
             // 其他目录里判断出来也都是 false，不影响原有排序。
+            auto tSys = std::chrono::steady_clock::now();
             entry.isSystemItem = IsDesktopSystemItem(entry.fullPath);
+            msSystemItem += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tSys).count();
 
             // ----------------------------------------------------------
             // 丢掉那个"幽灵控制面板"
@@ -1113,6 +1133,15 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                     std::chrono::steady_clock::now() - tDrive).count();
             }
 
+            // 单项总耗时（从进入该项到收尾），抓拖住整批的那条
+            const double itemMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tItemEnter).count();
+            if (itemMs > msSlowest)
+            {
+                msSlowest = itemMs;
+                slowestName = entry.name;
+            }
+
             if (entry.isFolder)
             {
                 ++result.folderCount;
@@ -1134,9 +1163,14 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 L" 绑定文件夹=" + std::to_wstring(msBound) + L"ms" +
                 L" 枚举器=" + std::to_wstring(msEnum) + L"ms" +
                 L" 逐项合计=" + std::to_wstring(msItems) + L"ms" +
-                L"（IsFolder=" + std::to_wstring(msIsFolder) +
+                L"（Next=" + std::to_wstring(msNext) +
+                L" 属性过滤=" + std::to_wstring(msAttr) +
+                L" IsFolder=" + std::to_wstring(msIsFolder) +
                 L" 名字=" + std::to_wstring(msName) +
                 L" 额外信息=" + std::to_wstring(msExtra) +
+                L" 磁盘属性校正=" + std::to_wstring(msRealAttr) +
+                L" 补查属性=" + std::to_wstring(msHidden) +
+                L" 系统项判定=" + std::to_wstring(msSystemItem) +
                 L" 容量=" + std::to_wstring(msDrive) + L"）" +
                 L" 最慢项=" + slowestName + L" " + std::to_wstring(msSlowest) + L"ms");
         }
