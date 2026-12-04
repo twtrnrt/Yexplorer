@@ -420,10 +420,10 @@ wchar_t DriveLetterFromParsingName(const std::wstring& parsingName)
 }
 
 // ----------------------------------------------------------------------------
-// 给盘符项补上「盘符 + 驱动器类型」（只做本地查询，很快）
+// 给盘符项补上「盘符 + 驱动器类型 + UNC 路径」（只做本地查询，很快）
 //
-// 容量不在这段填：GetDiskFreeSpaceExW 对掉线 / 不可达的网络盘会同步阻塞到超时，
-// 放在枚举同步段会拖住首屏。容量由后台线程调 shell::FillDriveCapacity 补，
+// 容量不在这段填：GetDiskFreeSpaceExW 对掉线 / 不可达的网络盘会同步阻塞到超时。
+// 落地口径：本地固定 / 可移动 / 光驱在枚举同步段查容量；网络盘丢后台容量池补，
 // 查到再回填到列表。
 // ----------------------------------------------------------------------------
 void FillDriveBasic(shell::ShellEntry& entry)
@@ -442,8 +442,8 @@ void FillDriveBasic(shell::ShellEntry& entry)
     entry.driveType = static_cast<int>(::GetDriveTypeW(rootPath.c_str()));
 
     // 网络盘：顺手记下它映射的 UNC 路径，供后台查容量时优先走 UNC。
-    // 掉线映射盘用盘符路径查容量会走满 SMB 超时（实测约 21 秒），
-    // 走 UNC 共享名探测通常几十毫秒就快速失败。
+    // 注意：掉线盘无论盘符还是 UNC，首次查询都阻塞 11~21 秒且中途掐不断；
+    // UNC 只在主机在线时略快，不能靠它给掉线盘快速失败。
     if (entry.driveType == DRIVE_REMOTE)
     {
         wchar_t uncBuffer[512] = {};
@@ -1474,9 +1474,10 @@ bool IsDriveRootPath(const std::wstring& path)
 }
 
 // ----------------------------------------------------------------------------
-// 后台补查盘符项的容量（会碰磁盘，掉线 / 不可达的网络盘可能阻塞到超时，
-// 只能在后台线程调，不能在枚举同步段 / 界面线程做）。
-// 查不到、盘不存在就保持 diskFree / diskTotal 为 0，界面留空不显示容量条。
+// 查询盘符项的容量（会碰磁盘）。
+// 本地固定 / 可移动 / 光驱很快，可在枚举同步段调；掉线 / 不可达的网络盘会阻塞
+// 11~21 秒且中途掐不断，只能在后台容量池线程调，不能卡在首屏同步段 / 界面线程。
+// 查不到、盘不存在就返回 false，调用方保持 diskFree / diskTotal 为 0，界面留空。
 // 进这个函数前，driveLetter / driveType 已由 FillDriveBasic 填好。
 // ----------------------------------------------------------------------------
 bool QueryDriveCapacity(wchar_t letter, int driveType, const std::wstring& uncPath,
@@ -1495,9 +1496,8 @@ bool QueryDriveCapacity(wchar_t letter, int driveType, const std::wstring& uncPa
         return false;
     }
 
-    // 网络盘优先走 UNC 共享名路径：掉线映射盘用盘符路径会走满 SMB 超时
-    // （实测约 21 秒）；取不到 UNC 再退回盘符。注意掉线盘无论哪条路径首次
-    // 都可能阻塞 11~21 秒，所以本函数只能在后台线程调。
+    // 网络盘优先走 UNC 共享名路径，取不到 UNC 再退回盘符。掉线盘无论哪条路径
+    // 首次都可能阻塞 11~21 秒，网络盘调用必须放后台容量池，不能卡首屏同步段。
     std::wstring queryPath;
     if (driveType == DRIVE_REMOTE && !uncPath.empty())
     {
