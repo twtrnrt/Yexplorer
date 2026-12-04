@@ -969,8 +969,15 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             // Shell 只当它是普通文件，但它确实是个压缩包）。
             const bool extensionIsContainer = IsContainerFileExtension(entry.fullPath);
 
+            // 网络盘（UNC / 映射盘）、光驱不做这次磁盘属性校正：
+            // 对掉线 / 不可达的 SMB 盘，GetFileAttributesW 会同步阻塞到超时（实测约 20 秒），
+            // 而这类项本来就是文件夹 / 设备，zip 纠偏对它们没有意义。保留 Shell 判断即可。
+            const UINT driveType = ::GetDriveTypeW(entry.fullPath.c_str());
+            const bool skipDiskProbe = (driveType == DRIVE_REMOTE || driveType == DRIVE_CDROM);
+
             if ((entry.canEnter || extensionIsContainer) &&
-                !entry.fullPath.empty() && IsFileSystemPath(entry.fullPath))
+                !entry.fullPath.empty() && IsFileSystemPath(entry.fullPath) &&
+                !skipDiskProbe)
             {
                 auto tReal = std::chrono::steady_clock::now();
                 realAttributes = ::GetFileAttributesW(WithLongPathPrefix(entry.fullPath).c_str());
