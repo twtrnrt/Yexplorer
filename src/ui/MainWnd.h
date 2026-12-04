@@ -592,9 +592,6 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 后台角标判定完成：按路径把 overlayIndex 补到当前列表项上（列表可能已换目录，需核对）
     void OnOverlayDone();
 
-    // 后台容量补查完成：按路径把 diskFree / diskTotal 补到当前列表项上（列表可能已换目录，需核对）
-    void OnDriveDone();
-
     // Shell 窗口集成（实验性，默认关）：按设置注册/注销
     void SyncShellWindowRegistration();
 
@@ -1023,11 +1020,6 @@ private:
     // 和 m_result 一样由 m_resultMutex 保护
     std::shared_ptr<std::vector<std::pair<std::wstring, int>>> m_overlayUpdates;
     std::wstring                                 m_overlayPath;
-
-    // 后台容量补查结果（枚举线程打包、UI 线程取走）：路径 → (可用字节, 总字节)
-    // 和 m_result 一样由 m_resultMutex 保护
-    std::shared_ptr<std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>> m_driveUpdates;
-    std::wstring                                 m_drivePath;
 
     // ---- 当前窗口标题 ----
     // 记一份，只在标题真的变了才去设置：

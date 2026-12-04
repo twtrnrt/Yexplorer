@@ -141,10 +141,6 @@ static const UINT WM_APP_SELECTION_CHANGED = WM_APP + 7;
 // （列表早就显示了，这条只是"补角标"；数据在 MainWindow::m_overlayUpdates / m_overlayPath）
 static const UINT WM_APP_OVERLAY_DONE = WM_APP + 8;
 
-// 自定义消息：后台容量补查做完了，按路径把 diskFree / diskTotal 补到列表项上
-// （列表早就显示了，这条只是"补容量"；数据在 MainWindow::m_driveUpdates / m_drivePath）
-static const UINT WM_APP_DRIVE_DONE = WM_APP + 9;
-
 // 起始路径
 static const wchar_t* kInitialPath = L"C:\\";
 
@@ -1631,13 +1627,6 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     // --------------------------------------------------------------
     case WM_APP_OVERLAY_DONE:
         OnOverlayDone();
-        return 0;
-
-    // --------------------------------------------------------------
-    // 后台容量补查完成：列表已经在屏幕上，这里只补容量条
-    // --------------------------------------------------------------
-    case WM_APP_DRIVE_DONE:
-        OnDriveDone();
         return 0;
 
     // --------------------------------------------------------------
@@ -4548,46 +4537,6 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
         if (hwnd != nullptr)
         {
             ::PostMessageW(hwnd, WM_APP_OVERLAY_DONE, 0, 0);
-        }
-
-        // ------------------------------------------------------------
-        // 列表已经在屏幕上，这里再后台补查各盘符的容量（慢的部分）。
-        // 掉线 / 不可达的网络盘在这里阻塞到超时也不挡首屏；查不到容量的盘
-        // 不打包，界面保持留空。用户切走目录时按取消令牌尽快收手。
-        // ------------------------------------------------------------
-        auto driveUpdates = std::make_shared<std::vector<std::pair<
-            std::wstring, std::pair<uint64_t, uint64_t>>>>();
-
-        for (auto& entry : enumResult.entries)
-        {
-            if (m_enumToken.IsCancelled())
-            {
-                break;
-            }
-            if (entry.driveLetter == 0 || entry.fullPath.empty())
-            {
-                continue;
-            }
-
-            shell::FillDriveCapacity(entry);
-
-            // 只回填查到容量的盘；失败 / 掉线的保持初始 0，不在这儿覆盖成空
-            if (entry.diskTotal > 0)
-            {
-                driveUpdates->emplace_back(entry.fullPath,
-                                           std::make_pair(entry.diskFree, entry.diskTotal));
-            }
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(m_resultMutex);
-            m_driveUpdates = std::move(driveUpdates);
-            m_drivePath    = path;
-        }
-
-        if (hwnd != nullptr)
-        {
-            ::PostMessageW(hwnd, WM_APP_DRIVE_DONE, 0, 0);
         }
     });
 }
@@ -9146,28 +9095,6 @@ void MainWindow::OnOverlayDone()
     // 传给列表控件时它自己会核对「当前显示目录是不是这批结果对应的目录」，
     // 用户已切走就整批丢掉（角标晚到没关系，不能贴错）。
     m_fileListView.ApplyOverlayIndices(path, *updates);
-}
-
-void MainWindow::OnDriveDone()
-{
-    std::shared_ptr<std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>> updates;
-    std::wstring path;
-
-    {
-        std::lock_guard<std::mutex> lock(m_resultMutex);
-        updates = std::move(m_driveUpdates);
-        path    = m_drivePath;
-        m_driveUpdates.reset();
-        m_drivePath.clear();
-    }
-
-    if (updates == nullptr)
-    {
-        return;
-    }
-
-    // 列表控件自己核对当前目录是不是这批结果对应的目录，用户已切走就整批忽略。
-    m_fileListView.ApplyDriveInfo(path, *updates);
 }
 
 void MainWindow::OnEnumerationDone()

@@ -1129,12 +1129,14 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 continue;
             }
 
-            // 是盘符的话，先把盘符 / 驱动器类型记下来（排序、分组要用）。
-            // 容量不在这段查，放后台线程补，避免掉线网络盘阻塞首屏。
+            // 是盘符的话，记下盘符 / 类型并查容量（平铺视图要用）。
+            // 网络盘走 UNC 路径查：掉线盘约几十毫秒就快速失败，不会像盘符路径那样
+            // 走满 SMB 超时，容量随列表第一时间带上，不必再放后台回填。
             if (entry.isFolder)
             {
                 auto tDrive = std::chrono::steady_clock::now();
                 FillDriveBasic(entry);
+                FillDriveCapacity(entry);
                 msDrive += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - tDrive).count();
             }

@@ -1037,6 +1037,17 @@ int OverlayManager::ResolveEntry(const ShellEntry& entry)
         return -1;
     }
 
+    // 网络盘（映射盘 / UNC 共享）不调第三方同步盘处理器：掉线 / 不可达时处理器内部
+    // 探测网络会同步阻塞几十秒，角标又是在枚举线程收尾阶段判定，会把切目录一起堵死。
+    // 这里直接按未命中处理；在线同步盘在网络盘上的同步角标因此不显示（已知取舍）。
+    const bool isNetworkPath =
+        (entry.driveType == DRIVE_REMOTE) ||
+        (entry.fullPath.size() >= 2 && entry.fullPath[0] == L'\\' && entry.fullPath[1] == L'\\');
+    if (isNetworkPath)
+    {
+        return -1;
+    }
+
     // IsMemberOf 第二参是 DWORD 文件属性（目录 / 隐藏 / 系统等位），不是 PIDL。
     // 按完整路径取真实属性；取不到（虚拟项、权限不足等）传 0 兜底。
     DWORD dwAttrib = 0;
