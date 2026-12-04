@@ -12,13 +12,36 @@
 #include <chrono>
 #include <cwctype>
 #include <vector>
+#include <algorithm>
 #include <shlobj.h>      // SHParseDisplayName（虚拟项取图标要靠它换成 PIDL）
 #include <shlwapi.h>
+#include <shobjidl.h>     // IShellItemImageFactory（缩略图按边长取位图）
 
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "propsys.lib")
 
 namespace
 {
+
+// ----------------------------------------------------------------------------
+// 2.4 第一轮可出缩略图的位图格式（小写、含点号）。
+// 后续加 PDF / 视频首帧 / PSD 这类，只扩这张表和后台提取分支，主流程不动。
+// ----------------------------------------------------------------------------
+bool IsThumbnailableExtension(const std::wstring& extension)
+{
+    static const wchar_t* const kThumbExtensions[] = {
+        L".jpg", L".jpeg", L".png", L".bmp",
+        L".gif", L".webp", L".tiff", L".tif"
+    };
+    for (const wchar_t* ext : kThumbExtensions)
+    {
+        if (extension == ext)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 // ----------------------------------------------------------------------------
 // 用「假文件名」按扩展名取系统图标索引
@@ -367,6 +390,13 @@ bool IconCache::Initialize()
         m_diskCache.reset();    // 建不出目录就退回"不缓存"，功能不受影响
     }
 
+    // 缩略图磁盘成品缓存：单独 thumbs 目录、200MB 预算（位图比图标大，分账算）
+    m_thumbDiskCache = std::make_unique<IconDiskCache>();
+    if (!m_thumbDiskCache->Initialize(L"thumbs", 200LL * 1024 * 1024))
+    {
+        m_thumbDiskCache.reset();
+    }
+
     m_initialized = true;
 
     return true;
@@ -386,6 +416,26 @@ std::wstring IconCache::ExtractExtension(const std::wstring& name)
         ch = static_cast<wchar_t>(::towlower(ch));
     }
     return extension;
+}
+
+bool IconCache::IsThumbnailable(const std::wstring& name)
+{
+    return IsThumbnailableExtension(ExtractExtension(name));
+}
+
+// 各档位图标边长（像素）。新增档位时在这里补一行即可。
+int IconCache::SideOf(IconSize size)
+{
+    switch (size)
+    {
+    case IconSize::Medium:  return 32;
+    case IconSize::Large:   return 48;
+    case IconSize::Extra96:  return 96;
+    case IconSize::Extra128: return 128;
+    case IconSize::Extra256: return 256;
+    case IconSize::Small:
+    default:                 return 16;
+    }
 }
 
 int IconCache::GetIconIndex(const std::wstring& name, bool isFolder, IconSize size)
@@ -469,11 +519,12 @@ int IconCache::GetIconIndexByFullPath(const std::wstring& path, IconSize size,
         normalized += L'\\';
     }
 
-    // Small 走 16px；Medium(32) / Large(48) 走大图标那套查询。
+    // Small 走 16px；Medium(32) / Large(48) / 2.4 新增的大档位走大图标那套查询。
     // 磁盘缓存只服务 Small / Large：Medium 只有「打开方式」窗口用，量很小，
     // 而且它的 32px 索引和 48px 索引不一定同一套，单独缓存更稳。
     const bool  medium   = (size == IconSize::Medium);
-    const bool  large    = (size == IconSize::Large);
+    const bool  large    = (size == IconSize::Large || size == IconSize::Extra96 ||
+                            size == IconSize::Extra128 || size == IconSize::Extra256);
     const DWORD sizeFlag = (medium || large) ? SHGFI_LARGEICON : SHGFI_SMALLICON;
 
     const bool isShellNamespace = (normalized.compare(0, 2, L"::") == 0) ||
@@ -627,7 +678,7 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
         (static_cast<unsigned long long>(modified.dwHighDateTime) << 32) |
         static_cast<unsigned long long>(modified.dwLowDateTime);
 
-    const int side = (size == IconSize::Large) ? 48 : 16;
+    const int side = SideOf(size);
 
     wchar_t stampText[17] = {};
     ::swprintf_s(stampText, L"%016llx", stamp);
@@ -641,9 +692,32 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
     return key;
 }
 
+// 缩略图缓存 key：和图标 key 同口径，只换前缀和种类；文件被替换（大小/时间变）自动失效。
+std::wstring IconCache::BuildThumbKey(const std::wstring& path, IconSize size,
+                                     unsigned long long fileSize, const FILETIME& modified) const
+{
+    const unsigned long long stamp =
+        (static_cast<unsigned long long>(modified.dwHighDateTime) << 32) |
+        static_cast<unsigned long long>(modified.dwLowDateTime);
+
+    const int side = SideOf(size);
+
+    wchar_t stampText[17] = {};
+    ::swprintf_s(stampText, L"%016llx", stamp);
+
+    std::wstring key = L"thumb|";
+    key += Lowercase(path);
+    key += L"|" + std::to_wstring(fileSize);
+    key += L"|" + std::wstring(stampText);
+    key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
+    key += L"|v1";
+    return key;
+}
+
 HIMAGELIST IconCache::TargetImageList(IconSize size) const
 {
-    if (size == IconSize::Large)
+    if (size == IconSize::Large || size == IconSize::Extra96 ||
+        size == IconSize::Extra128 || size == IconSize::Extra256)
     {
         return m_hLargeImageList;
     }
@@ -692,6 +766,43 @@ int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)
     return (index >= 0) ? index : -1;
 }
 
+int IconCache::LoadThumbFromDisk(const std::wstring& key, IconSize size)
+{
+    if (m_thumbDiskCache == nullptr)
+    {
+        return -1;
+    }
+
+    IconDiskCache::Entry entry;
+    if (!m_thumbDiskCache->Load(IconDiskCache::Kind::Thumbnail, key, entry))
+    {
+        return -1;
+    }
+
+    if (entry.negative)
+    {
+        return -2;
+    }
+
+    HICON icon = CreateIconFromBits(entry.width, entry.height, entry.pixels);
+    if (icon == nullptr)
+    {
+        return -1;
+    }
+
+    HIMAGELIST target = TargetImageList(size);
+    if (target == nullptr)
+    {
+        ::DestroyIcon(icon);
+        return -1;
+    }
+
+    const int index = ::ImageList_ReplaceIcon(target, -1, icon);
+    ::DestroyIcon(icon);
+
+    return (index >= 0) ? index : -1;
+}
+
 void IconCache::SaveIconToDisk(const std::wstring& key, HICON icon)
 {
     if (m_diskCache == nullptr || icon == nullptr)
@@ -726,7 +837,9 @@ void IconCache::SaveIconToDisk(const std::wstring& key, HICON icon)
 int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fileSize,
                                  FILETIME modified, IconSize size)
 {
-    if (!m_initialized || path.empty() || size == IconSize::Medium)
+    if (!m_initialized || path.empty() || size == IconSize::Medium ||
+        size == IconSize::Extra96 || size == IconSize::Extra128 ||
+        size == IconSize::Extra256)
     {
         return -1;
     }
@@ -794,9 +907,83 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
     return -1;
 }
 
+int IconCache::GetThumbnailIndexAsync(const std::wstring& path, unsigned long long fileSize,
+                                      FILETIME modified, IconSize size)
+{
+    if (!m_initialized || path.empty())
+    {
+        return 0;
+    }
+
+    // 没有大小/修改时间（虚拟项、驱动器）或 Shell 命名空间虚拟项：不走缩略图管线
+    if (modified.dwLowDateTime == 0 && modified.dwHighDateTime == 0)
+    {
+        return 0;
+    }
+    if (path.compare(0, 2, L"::") == 0 || path.compare(0, 6, L"shell:") == 0)
+    {
+        return 0;
+    }
+
+    std::wstring normalized = path;
+    if (normalized.size() == 2 && normalized[1] == L':')
+    {
+        normalized += L'\\';
+    }
+
+    const std::wstring key = BuildThumbKey(normalized, size, fileSize, modified);
+
+    // 1. 本次运行取过
+    auto memory = m_thumbIndexCache.find(key);
+    if (memory != m_thumbIndexCache.end())
+    {
+        return memory->second;
+    }
+
+    // 2. 负缓存：确定取不到，直接回退普通图标
+    if (m_thumbNegativeKeys.find(key) != m_thumbNegativeKeys.end())
+    {
+        return 0;
+    }
+
+    // 3. 磁盘缓存（读成品位图，几十微秒，界面线程做）
+    const int diskIndex = LoadThumbFromDisk(key, size);
+    if (diskIndex >= 0)
+    {
+        m_thumbIndexCache[key] = diskIndex;
+        return diskIndex;
+    }
+    if (diskIndex == -2)
+    {
+        m_thumbNegativeKeys.insert(key);
+        return 0;
+    }
+
+    // 4. 都没有 → 交给后台（同一个 key 不重复排队；队列上限 512）
+    EnsureWorkerStarted();
+    {
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        if (m_pendingKeys.find(key) == m_pendingKeys.end() && m_taskQueue.size() < 512)
+        {
+            m_pendingKeys.insert(key);
+
+            IconTask task;
+            task.key          = key;
+            task.path         = normalized;
+            task.size         = size;
+            task.isThumbnail  = true;
+            m_taskQueue.push_back(std::move(task));
+        }
+    }
+    m_workerSignal.notify_one();
+    return -1;
+}
+
 int IconCache::PlaceholderIndex(IconSize size) const
 {
-    return (size == IconSize::Large) ? m_placeholderLarge : m_placeholderSmall;
+    const bool large = (size == IconSize::Large || size == IconSize::Extra96 ||
+                        size == IconSize::Extra128 || size == IconSize::Extra256);
+    return large ? m_placeholderLarge : m_placeholderSmall;
 }
 
 void IconCache::EnsureWorkerStarted()
@@ -833,7 +1020,9 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
         return false;
     }
 
-    const DWORD sizeFlag = (task.size == IconSize::Large) ? SHGFI_LARGEICON : SHGFI_SMALLICON;
+    const bool large = (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
+                        task.size == IconSize::Extra128 || task.size == IconSize::Extra256);
+    const DWORD sizeFlag = large ? SHGFI_LARGEICON : SHGFI_SMALLICON;
 
     SHFILEINFOW fileInfo = {};
     const DWORD_PTR result = ::SHGetFileInfoW(task.path.c_str(), 0, &fileInfo, sizeof(fileInfo),
@@ -859,6 +1048,109 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
     const bool ok = ExtractIconBits(icon, pixels, width, height);
     ::DestroyIcon(icon);
     return ok;
+}
+
+// ----------------------------------------------------------------------------
+// 后台线程：取缩略图位图（IShellItemImageFactory），转成 side×side 的 32 位 BGRA 像素。
+// 接口按请求边长返回保留宽高比的位图；这里再等比贴进方形透明画布居中。
+// ----------------------------------------------------------------------------
+bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
+                                     int& width, int& height)
+{
+    if (task.path.empty())
+    {
+        return false;
+    }
+
+    wil::com_ptr<IShellItem> item;
+    HRESULT hr = ::SHCreateItemFromParsingName(task.path.c_str(), nullptr, IID_PPV_ARGS(&item));
+    if (FAILED(hr) || item == nullptr)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IShellItemImageFactory> factory;
+    hr = item->QueryInterface(IID_PPV_ARGS(&factory));
+    if (FAILED(hr) || factory == nullptr)
+    {
+        return false;
+    }
+
+    const int side = SideOf(task.size);
+    SIZE request = { side, side };
+    HBITMAP hbmp = nullptr;
+    // THUMBNAILONLY：只要内容缩略图，不给回文件图标；RESIZETOFIT：保持宽高比缩进修方形框
+    hr = factory->GetImage(request, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &hbmp);
+    if (FAILED(hr) || hbmp == nullptr)
+    {
+        return false;
+    }
+
+    BITMAP srcBm = {};
+    ::GetObjectW(hbmp, sizeof(srcBm), &srcBm);
+    if (srcBm.bmWidth <= 0 || srcBm.bmHeight <= 0)
+    {
+        ::DeleteObject(hbmp);
+        return false;
+    }
+
+    // 建 side×side 的 32 位透明画布（DIBSection，位内存可直接读写）
+    BITMAPINFO canvasInfo = {};
+    canvasInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    canvasInfo.bmiHeader.biWidth       = side;
+    canvasInfo.bmiHeader.biHeight      = -side;   // 负高度 = 自上而下
+    canvasInfo.bmiHeader.biPlanes      = 1;
+    canvasInfo.bmiHeader.biBitCount    = 32;
+    canvasInfo.bmiHeader.biCompression = BI_RGB;
+
+    void* canvasBits = nullptr;
+    HBITMAP canvas = ::CreateDIBSection(nullptr, &canvasInfo, DIB_RGB_COLORS,
+                                        &canvasBits, nullptr, 0);
+    if (canvas == nullptr)
+    {
+        ::DeleteObject(hbmp);
+        return false;
+    }
+
+    std::vector<BYTE> canvasPixels(static_cast<size_t>(side) * side * 4u, 0);
+
+    HDC screenDc = ::GetDC(nullptr);
+    HDC srcDc    = ::CreateCompatibleDC(screenDc);
+    HDC dstDc    = ::CreateCompatibleDC(screenDc);
+    HBITMAP oldSrc = static_cast<HBITMAP>(::SelectObject(srcDc, hbmp));
+    HBITMAP oldDst = static_cast<HBITMAP>(::SelectObject(dstDc, canvas));
+
+    // 等比缩放后居中贴进画布（源图接口已保留宽高比，这里双保险）
+    const double scale = std::min(static_cast<double>(side) / srcBm.bmWidth,
+                                 static_cast<double>(side) / srcBm.bmHeight);
+    const int dw = std::max(1, static_cast<int>(srcBm.bmWidth  * scale + 0.5));
+    const int dh = std::max(1, static_cast<int>(srcBm.bmHeight * scale + 0.5));
+    const int dx = (side - dw) / 2;
+    const int dy = (side - dh) / 2;
+
+    ::SetStretchBltMode(dstDc, HALFTONE);
+    ::StretchBlt(dstDc, dx, dy, dw, dh, srcDc, 0, 0,
+                 srcBm.bmWidth, srcBm.bmHeight, SRCCOPY);
+
+    ::SelectObject(srcDc, oldSrc);
+    ::SelectObject(dstDc, oldDst);
+    ::DeleteDC(srcDc);
+    ::DeleteDC(dstDc);
+    ::ReleaseDC(nullptr, screenDc);
+
+    // DIBSection 的位内存就是画布像素，直接拷出来
+    if (canvasBits != nullptr)
+    {
+        std::memcpy(canvasPixels.data(), canvasBits, canvasPixels.size());
+    }
+
+    ::DeleteObject(canvas);
+    ::DeleteObject(hbmp);
+
+    width  = side;
+    height = side;
+    pixels = std::move(canvasPixels);
+    return true;
 }
 
 void IconCache::WorkerMain()
@@ -889,7 +1181,10 @@ void IconCache::WorkerMain()
         int height = 0;
 
         const auto extractStart = std::chrono::steady_clock::now();
-        const bool extracted = ExtractTaskIcon(task, pixels, width, height);
+        // 按任务类型分流：缩略图走位图接口，图标走系统图标列表
+        const bool extracted = task.isThumbnail
+            ? ExtractTaskThumbnail(task, pixels, width, height)
+            : ExtractTaskIcon(task, pixels, width, height);
         const long long elapsedMs = static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - extractStart).count());
@@ -897,8 +1192,12 @@ void IconCache::WorkerMain()
         m_extractCount.fetch_add(1);
         m_extractTotalMs.fetch_add(elapsedMs);
 
-        // 顺手落盘（后台线程写，不占界面）
-        if (m_diskCache != nullptr)
+        // 顺手落盘（后台线程写，不占界面）：图标存 icons 缓存，缩略图存 thumbs 缓存
+        IconDiskCache*       cache = task.isThumbnail ? m_thumbDiskCache.get() : m_diskCache.get();
+        IconDiskCache::Kind  kind  = task.isThumbnail
+                                         ? IconDiskCache::Kind::Thumbnail
+                                         : IconDiskCache::Kind::Icon;
+        if (cache != nullptr)
         {
             IconDiskCache::Entry entry;
             if (extracted)
@@ -911,19 +1210,20 @@ void IconCache::WorkerMain()
             {
                 entry.negative = true;
             }
-            m_diskCache->Save(IconDiskCache::Kind::Icon, task.key, entry);
+            cache->Save(kind, task.key, entry);
         }
 
         // 交给界面线程去塞图像列表（GDI/图像列表只在界面线程碰）
         {
             std::lock_guard<std::mutex> lock(m_readyMutex);
             IconReady ready;
-            ready.key      = task.key;
-            ready.size     = task.size;
-            ready.negative = !extracted;
-            ready.width    = width;
-            ready.height   = height;
-            ready.pixels   = std::move(pixels);
+            ready.key          = task.key;
+            ready.size         = task.size;
+            ready.negative     = !extracted;
+            ready.isThumbnail  = task.isThumbnail;
+            ready.width        = width;
+            ready.height       = height;
+            ready.pixels       = std::move(pixels);
             m_readyIcons.push_back(std::move(ready));
         }
 
@@ -969,7 +1269,15 @@ bool IconCache::ConsumeReadyIcons()
     {
         if (item.negative)
         {
-            m_diskNegativeKeys.insert(item.key);
+            // 负缓存也分两套：图标 key 和缩略图 key 前缀不同，不会串
+            if (item.isThumbnail)
+            {
+                m_thumbNegativeKeys.insert(item.key);
+            }
+            else
+            {
+                m_diskNegativeKeys.insert(item.key);
+            }
             continue;
         }
 
@@ -990,7 +1298,14 @@ bool IconCache::ConsumeReadyIcons()
         ::DestroyIcon(icon);
         if (index >= 0)
         {
-            m_diskIndexCache[item.key] = index;
+            if (item.isThumbnail)
+            {
+                m_thumbIndexCache[item.key] = index;
+            }
+            else
+            {
+                m_diskIndexCache[item.key] = index;
+            }
         }
     }
 

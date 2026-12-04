@@ -58,8 +58,22 @@ public:
         SmallIcon,
         List,
         Details,
-        Tiles
+        Tiles,
+        // 2.4 新增大图标档位：菜单不显示，只靠 Ctrl+滚轮切换。
+        // 追加在末尾：旧配置里存的枚举值不受影响。
+        Icon96,
+        Icon128,
+        Icon256
     };
+
+    // 是否属于「大图标组」（图标在上、名字在下的图标布局）：
+    // 现有大图标 / 平铺卡片 / 2.4 新增三档。小图标 / 列表 / 详细信息不在此列。
+    bool IsLargeIconGroup() const
+    {
+        return m_viewMode == ViewMode::LargeIcon || m_viewMode == ViewMode::Tiles ||
+               m_viewMode == ViewMode::Icon96  || m_viewMode == ViewMode::Icon128 ||
+               m_viewMode == ViewMode::Icon256;
+    }
 
     // 双击回调：index = 被双击的项，openInNewWindow = 当时按着 Ctrl（要求在新窗口打开）
     using ActivateCallback    = std::function<void(size_t index, bool openInNewWindow)>;
@@ -286,9 +300,20 @@ private:
     // 按当前视图决定这项该用小图标还是大图标索引
     shell::IconCache::IconSize CurrentIconSize() const
     {
-        return (m_viewMode == ViewMode::LargeIcon || m_viewMode == ViewMode::Tiles)
-                   ? shell::IconCache::IconSize::Large
-                   : shell::IconCache::IconSize::Small;
+        switch (m_viewMode)
+        {
+        case ViewMode::LargeIcon:
+        case ViewMode::Tiles:
+            return shell::IconCache::IconSize::Large;
+        case ViewMode::Icon96:
+            return shell::IconCache::IconSize::Extra96;
+        case ViewMode::Icon128:
+            return shell::IconCache::IconSize::Extra128;
+        case ViewMode::Icon256:
+            return shell::IconCache::IconSize::Extra256;
+        default:
+            return shell::IconCache::IconSize::Small;
+        }
     }
 
     // 算某一项该用哪个图标索引（绘图和回调共用一套逻辑）

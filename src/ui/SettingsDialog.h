@@ -134,6 +134,9 @@ private:
     // 快捷方式箭头：图标左下角叠系统自带小箭头的开关复选框
     HWND  m_hCheckShortcutArrow = nullptr;
 
+    // 缩略图总开关：打开后可出图的位图文件在各档位显示内容预览
+    HWND  m_hCheckThumbnails = nullptr;
+
     // 自定义右键菜单入口（原生按钮，点开 ContextMenuDialog）
     HWND  m_hCtxMenuButton = nullptr;
 

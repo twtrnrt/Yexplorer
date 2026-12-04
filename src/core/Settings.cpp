@@ -355,6 +355,7 @@ bool Settings::Load()
         m_overlayEnabled = json.value("overlayEnabled", true);
         m_showShortcutArrow = json.value("showShortcutArrow", true);
         m_addressBarRunEnabled = json.value("addressBarRunEnabled", true);
+        m_showThumbnails = json.value("showThumbnails", true);
         m_overlaySets.clear();
         if (json.contains("overlaySets") && json["overlaySets"].is_array())
         {
@@ -707,6 +708,12 @@ bool Settings::Save()
     if (!m_addressBarRunEnabled)
     {
         json["addressBarRunEnabled"] = false;
+    }
+
+    // 缩略图默认开，同样只有关掉时才写 false
+    if (!m_showThumbnails)
+    {
+        json["showThumbnails"] = false;
     }
     if (!m_overlaySets.empty())
     {

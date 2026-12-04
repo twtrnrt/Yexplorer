@@ -63,6 +63,7 @@ const int kControlIdShortcutArrow  = 4021;
 const int kControlIdAddressRun      = 4022;
 const int kControlIdAllRegister    = 4023;
 const int kControlIdOverlayConfig  = 4024;
+const int kControlIdThumbnails      = 4025;
 
 const COLORREF kBackgroundColor = RGB(255, 255, 255);
 const COLORREF kTitleColor      = RGB(32, 32, 32);
@@ -438,6 +439,10 @@ bool SettingsDialog::CreateDialogWindow()
     m_hCheckAddressRun = createCheck(kAddressRunCheckText, kControlIdAddressRun, BS_AUTOCHECKBOX);
     SetChecked(m_hCheckAddressRun, core::Settings::Instance().AddressBarRunEnabled());
 
+    // 缩略图总开关：默认开。关闭后各档位一律显示普通图标
+    m_hCheckThumbnails = createCheck(L"显示缩略图", kControlIdThumbnails, BS_AUTOCHECKBOX);
+    SetChecked(m_hCheckThumbnails, core::Settings::Instance().ShowThumbnails());
+
     // 自定义右键菜单入口：原生按钮，点了开独立配置窗口
     m_hCtxMenuButton = ::CreateWindowExW(
         0, L"BUTTON", L"配置右键",
@@ -529,7 +534,7 @@ bool SettingsDialog::CreateDialogWindow()
             m_hCheckBackground, m_hCheckWinE, m_hCheckTabs, m_hCheckSingleInstance,
             m_hCheckDefaultManager, m_hCheckProxy, m_hCheckListary,
             m_hCheckShellWindow, m_hCheckAllRegister, m_hCheckShortcutArrow,
-            m_hCheckOverlay,
+            m_hCheckOverlay, m_hCheckThumbnails,
         };
         for (HWND ctrl : tipControls)
         {
@@ -652,6 +657,9 @@ void SettingsDialog::Layout()
     ::MoveWindow(m_hCheckHidden,  leftX,  Scale(116), colW, rowHeight, TRUE);
     ::MoveWindow(m_hCheckSystem,  rightX, Scale(116), colW, rowHeight, TRUE);
 
+    // 行4：缩略图总开关（整宽一行）
+    place(m_hCheckThumbnails, 144);
+
     // ---- 功能设置：启动位置标签 + 下拉框 + 多功能地址栏（同一行）----
     const int startupLabelWidth = Scale(60);
     const int addrWidth = checkWidth(m_hCheckAddressRun);
@@ -738,6 +746,7 @@ void SettingsDialog::ApplyCheckState()
     const bool showSystem = IsChecked(m_hCheckSystem);
     const bool shellWindow = IsChecked(m_hCheckShellWindow);
     const bool addressRun = IsChecked(m_hCheckAddressRun);
+    const bool thumbnails = IsChecked(m_hCheckThumbnails);
 
     core::Settings& settings = core::Settings::Instance();
     settings.SetMenuIcons(showIcons);
@@ -745,13 +754,15 @@ void SettingsDialog::ApplyCheckState()
     settings.SetShowSystemFiles(showSystem);
     settings.SetShellWindowIntegration(shellWindow);
     settings.SetAddressBarRunEnabled(addressRun);
+    settings.SetShowThumbnails(thumbnails);
     settings.Save();
 
     Logger::Info(std::wstring(L"设置：右键菜单显示图标 = ") + (showIcons ? L"开" : L"关") +
                  L"，显示隐藏文件 = " + (showHidden ? L"开" : L"关") +
                  L"，显示系统文件 = " + (showSystem ? L"开" : L"关") +
                  L"，Shell 窗口集成 = " + (shellWindow ? L"开" : L"关") +
-                 L"，地址栏运行/网址 = " + (addressRun ? L"开" : L"关"));
+                 L"，地址栏运行/网址 = " + (addressRun ? L"开" : L"关") +
+                 L"，显示缩略图 = " + (thumbnails ? L"开" : L"关"));
 }
 
 void SettingsDialog::ApplyStartupLocation()
@@ -1345,7 +1356,8 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
             controlId == kControlIdShowHidden ||
             controlId == kControlIdShowSystem ||
             controlId == kControlIdAddressRun ||
-            controlId == kControlIdShellWindow)
+            controlId == kControlIdShellWindow ||
+            controlId == kControlIdThumbnails)
         {
             ApplyCheckState();
             return 0;

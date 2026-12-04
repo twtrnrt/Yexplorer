@@ -100,6 +100,35 @@ static const UINT     kDropSwitchDelayMs    = 300;
 static const UINT_PTR kStatusHintTimerId    = 4;
 static const UINT     kStatusHintDelayMs    = 2500;
 
+// ----------------------------------------------------------------------------
+// Ctrl+滚轮切档位：链条 16px 组 → 48 → 96 → 128 → 256，到顶 / 到底停住不循环。
+// 0 = 小图标 / 列表 / 详细信息这一组；1 = 现有大图标(48)；2/3/4 = 2.4 新增三档。
+// ----------------------------------------------------------------------------
+static int ViewStepIndex(FileListView::ViewMode mode)
+{
+    switch (mode)
+    {
+    case FileListView::ViewMode::LargeIcon: return 1;
+    case FileListView::ViewMode::Icon96:    return 2;
+    case FileListView::ViewMode::Icon128:   return 3;
+    case FileListView::ViewMode::Icon256:   return 4;
+    default:                                return 0;
+    }
+}
+
+// 链条序号 → 视图；退回 0 组时落到详细信息（从大档退回 16 组的默认具体视图）
+static FileListView::ViewMode ViewModeForStep(int step)
+{
+    switch (step)
+    {
+    case 1: return FileListView::ViewMode::LargeIcon;
+    case 2: return FileListView::ViewMode::Icon96;
+    case 3: return FileListView::ViewMode::Icon128;
+    case 4: return FileListView::ViewMode::Icon256;
+    default:return FileListView::ViewMode::Details;
+    }
+}
+
 // 自定义消息：选中项变了，延迟刷状态栏
 //
 // 为什么要延迟：虚拟列表（LVS_OWNERDATA）在 Shift 多选这种"一次性改一大段"的情况下，
@@ -1395,6 +1424,19 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             ScrollTabs(delta > 0 ? -Scale(80) : Scale(80));
             return 0;
         }
+
+        // Ctrl+滚轮：在图标档位间切换（此电脑 / 控制面板的平铺视图不参与）。
+        // 上滚变大、下滚变小；到 256 再向上、在 16 组再向下都停住。
+        if ((wParam & MK_CONTROL) && m_viewMode != FileListView::ViewMode::Tiles)
+        {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int step = ViewStepIndex(m_viewMode);
+            step = (delta > 0) ? (step + 1) : (step - 1);
+            if (step < 0) step = 0;
+            if (step > 4) step = 4;
+            ApplyViewMode(ViewModeForStep(step), true);
+            return 0;
+        }
         break;
     }
 
@@ -2411,6 +2453,7 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             const bool wasHidden = settings.ShowHiddenFiles();
             const bool wasSystem = settings.ShowSystemFiles();
             const bool wasOverlay = settings.OverlayEnabled();
+            const bool wasThumbnails = settings.ShowThumbnails();
 
             SettingsDialog dialog;
             dialog.ShowModal(m_hWnd);
@@ -2422,6 +2465,7 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             if (wasHidden != settings.ShowHiddenFiles() ||
                 wasSystem != settings.ShowSystemFiles() ||
                 wasOverlay != settings.OverlayEnabled() ||
+                wasThumbnails != settings.ShowThumbnails() ||
                 dialog.OverlayConfigDirty())
             {
                 RefreshCurrentFolder();
@@ -3024,7 +3068,7 @@ bool MainWindow::RestoreTabSession()
         }
 
         int viewMode = entry.viewMode;
-        if (viewMode < 0 || viewMode > static_cast<int>(FileListView::ViewMode::Tiles))
+        if (viewMode < 0 || viewMode > static_cast<int>(FileListView::ViewMode::Icon256))
         {
             viewMode = static_cast<int>(FileListView::ViewMode::Details);
         }
@@ -7845,7 +7889,7 @@ void MainWindow::RestoreSavedLayout()
 
     // ---- 查看模式 ----
     const int savedView = settings.ViewMode();
-    if (savedView >= 0 && savedView <= static_cast<int>(FileListView::ViewMode::Tiles))
+    if (savedView >= 0 && savedView <= static_cast<int>(FileListView::ViewMode::Icon256))
     {
         m_viewModeManual = settings.ViewModeManual();
         ApplyViewMode(static_cast<FileListView::ViewMode>(savedView), false);

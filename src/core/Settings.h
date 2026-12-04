@@ -306,6 +306,12 @@ public:
     bool AddressBarRunEnabled() const { return m_addressBarRunEnabled; }
     void SetAddressBarRunEnabled(bool enabled) { m_addressBarRunEnabled = enabled; }
 
+    // ---------------- 缩略图（2.4 新增） ----------------
+    // 总开关：默认勾上。打开后可出图的位图文件在各档位显示内容缩略图；
+    // 关闭时一律显示普通图标，等价改动前。
+    bool ShowThumbnails() const { return m_showThumbnails; }
+    void SetShowThumbnails(bool enabled) { m_showThumbnails = enabled; }
+
     // ---------------- 「打开方式」账本 ----------------
     const std::vector<OpenWithEntry>& OpenWithEntries() const { return m_openWith; }
 
@@ -367,6 +373,9 @@ private:
 
     // 地址栏运行命令 / 打开网址：默认开；关闭时只按目录导航，等价现状
     bool                      m_addressBarRunEnabled = true;
+
+    // 缩略图：默认开；关闭时各档位一律显示普通图标，等价现状
+    bool                      m_showThumbnails = true;
 
     // 「打开方式」账本（按扩展名分组）
     std::vector<OpenWithEntry> m_openWith;

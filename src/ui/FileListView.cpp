@@ -397,6 +397,10 @@ void FileListView::SetViewMode(ViewMode mode)
     {
     case ViewMode::LargeIcon: viewStyle = LVS_ICON;      break;
     case ViewMode::Tiles:     viewStyle = LVS_ICON;      break;   // 平铺也用图标布局，只是格子画法不同
+    // 2.4 新增大档位：同样走图标布局（图标在上、名字在下）
+    case ViewMode::Icon96:
+    case ViewMode::Icon128:
+    case ViewMode::Icon256:   viewStyle = LVS_ICON;      break;
     // 小图标也用图标布局（不用 LVS_SMALLICON）：
     // 虚拟列表（LVS_OWNERDATA）配 LVS_SMALLICON 时，控件的列宽算不准 ——
     // 刚切过去会挤成一团、拉宽窗口反而只剩一列。用 LVS_ICON + 固定格子宽就稳定。
@@ -422,7 +426,11 @@ void FileListView::SetViewMode(ViewMode mode)
         const auto smallList = m_iconCache->ImageList(shell::IconCache::IconSize::Small);
         const auto largeList = m_iconCache->ImageList(shell::IconCache::IconSize::Large);
 
-        if ((mode == ViewMode::LargeIcon || mode == ViewMode::Tiles) && largeList != nullptr)
+        const bool useLargeList = (mode == ViewMode::LargeIcon || mode == ViewMode::Tiles ||
+                                   mode == ViewMode::Icon96 || mode == ViewMode::Icon128 ||
+                                   mode == ViewMode::Icon256);
+
+        if (useLargeList && largeList != nullptr)
         {
             ListView_SetImageList(m_hWnd, largeList, LVSIL_NORMAL);
         }
@@ -444,6 +452,21 @@ void FileListView::SetViewMode(ViewMode mode)
         // 宽 130：48px 图标下面能放下两行名字（系统大图标视图也是这样换行的）
         // 高 100：图标 48 + 上下留白 + 两行文字
         ListView_SetIconSpacing(m_hWnd, 130, 100);
+    }
+    else if (mode == ViewMode::Icon96)
+    {
+        // 96px 档：图标 96 + 下方两行名字；格子宽 130、高 130（首版常量，实测再调）
+        ListView_SetIconSpacing(m_hWnd, 130, 130);
+    }
+    else if (mode == ViewMode::Icon128)
+    {
+        // 128px 档：格子宽 160、高 160
+        ListView_SetIconSpacing(m_hWnd, 160, 160);
+    }
+    else if (mode == ViewMode::Icon256)
+    {
+        // 256px 档：格子宽 300、高 280（图标 256 + 下方名字）
+        ListView_SetIconSpacing(m_hWnd, 300, 280);
     }
     else if (mode == ViewMode::Tiles)
     {
@@ -724,6 +747,25 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry) const
     // 图标尺寸跟着视图走：大图标/平铺要 48px 那套索引，其余用 16px 那套
     const auto iconSize = CurrentIconSize();
     int        iconIndex = 0;
+
+    // 缩略图分流：开关开、非文件夹、无 PIDL、位图格式 → 先走缩略图管线。
+    //   >=0  缓存/后台已取到，直接用；
+    //   -1   排队中，先用全透明占位顶住，后台取到后重画这一行；
+    //    0   确定取不到，落到下面的普通图标管线。
+    if (core::Settings::Instance().ShowThumbnails() && !entry.isFolder &&
+        entry.pidl.empty() && shell::IconCache::IsThumbnailable(entry.name))
+    {
+        const int thumbIndex = m_iconCache->GetThumbnailIndexAsync(
+            entry.fullPath, entry.size, entry.modified, iconSize);
+        if (thumbIndex >= 0)
+        {
+            return thumbIndex;
+        }
+        if (thumbIndex == -1)
+        {
+            return m_iconCache->PlaceholderIndex(iconSize);
+        }
+    }
 
     // 系统命名空间里的项（枚举时手里有它的绝对 PIDL）：直接按 PIDL 问图标。
     // 这类项很多解析成字符串之后 Shell 就认不回来了（控制面板那种
@@ -3218,10 +3260,12 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
         // 记下正在编辑的行号，DrawTile 见到这一行就不画名字，把位置让给编辑框。
         m_editingIndex = index;
 
-        // 详细信息 / 大图标视图这里是控件自己建的编辑框（「单击已选中项的名字」进改名），
+        // 详细信息 / 大图标 / 2.4 新增大档位：这里是控件自己建的编辑框（「单击已选中项的名字」进改名），
         // 默认全选、连扩展名一起。此刻编辑框还没建出来，投递一条消息等它建好再改选中范围。
         // 平铺 / 小图标 / 列表走的是 BeginTileRename 自建的框，那边当场就设好了，不用管。
-        if (m_viewMode == ViewMode::Details || m_viewMode == ViewMode::LargeIcon)
+        if (m_viewMode == ViewMode::Details || m_viewMode == ViewMode::LargeIcon ||
+            m_viewMode == ViewMode::Icon96  || m_viewMode == ViewMode::Icon128 ||
+            m_viewMode == ViewMode::Icon256)
         {
             ::PostMessageW(m_hWnd, kMsgSelectMainName, 0, 0);
         }

@@ -77,13 +77,21 @@ public:
     {
         Small,
         Medium,
-        Large
+        Large,
+        Extra96,    // 2.4 新增：96px 档（菜单不显示，Ctrl+滚轮切换）
+        Extra128,   // 2.4 新增：128px 档
+        Extra256    // 2.4 新增：256px 档
     };
+
+    // 各档位对应的图标边长（像素）。缓存 key、图像列表尺寸、占位图标都按它走。
+    static int SideOf(IconSize size);
 
     // 系统图标图像列表句柄（可直接塞给 ListView_SetImageList）
     HIMAGELIST ImageList(IconSize size = IconSize::Small) const
     {
-        if (size == IconSize::Large)
+        // 2.4 新增的 96/128/256 档：专属列表接好前先兜底挂 48px 大列表，避免空列表。
+        if (size == IconSize::Large || size == IconSize::Extra96 ||
+            size == IconSize::Extra128 || size == IconSize::Extra256)
         {
             return m_hLargeImageList;
         }
@@ -93,7 +101,8 @@ public:
     // 统一的文件夹图标索引（导航栏「快速访问」这类分组标题用）
     int FolderIconIndex(IconSize size = IconSize::Small) const
     {
-        if (size == IconSize::Large)
+        if (size == IconSize::Large || size == IconSize::Extra96 ||
+            size == IconSize::Extra128 || size == IconSize::Extra256)
         {
             return m_largeFolderIconIndex;
         }
@@ -148,8 +157,23 @@ public:
     int GetIconIndexAsync(const std::wstring& path, unsigned long long fileSize,
                           FILETIME modified, IconSize size = IconSize::Small);
 
+    // ------------------------------------------------------------------
+    // 异步取「缩略图」索引（2.4 新增）
+    //
+    // 只对注册成可出缩略图的位图格式调用（格式表见 ShellIcon.cpp 匿名命名空间）。
+    //   命中内存 / 磁盘缓存 → 立即返回索引（>=0）
+    //   没命中             → 排队给后台线程，返回 -1（调用方先用占位顶住）
+    //   确定取不到（负缓存 / 提取失败）→ 返回 0，调用方回退普通图标管线
+    // ------------------------------------------------------------------
+    int GetThumbnailIndexAsync(const std::wstring& path, unsigned long long fileSize,
+                               FILETIME modified, IconSize size);
+
     // 全透明占位图标的索引（保留图标位，文字不会因为没图标而左移）
     int PlaceholderIndex(IconSize size = IconSize::Small) const;
+
+    // 这个文件名是不是可出缩略图的位图格式（第一轮：jpg/png/bmp/gif/webp/tiff）。
+    // 纯扩展名判定，零磁盘查询；后续加格式只扩 ShellIcon.cpp 里的表。
+    static bool IsThumbnailable(const std::wstring& name);
 
     // 后台取好图标后往哪个窗口发通知（列表控件创建时设置）
     void SetNotifyWindow(HWND window) { m_notifyWindow = window; }
@@ -205,6 +229,7 @@ private:
         std::wstring key;
         std::wstring path;
         IconSize     size = IconSize::Small;
+        bool         isThumbnail = false;   // true=缩略图位图任务；false=图标 HICON 任务
     };
 
     // 后台取好的结果，交给界面线程处理（界面线程负责塞图像列表）
@@ -213,6 +238,7 @@ private:
         std::wstring      key;
         IconSize          size = IconSize::Small;
         bool              negative = false;
+        bool              isThumbnail = false;
         int               width  = 0;
         int               height = 0;
         std::vector<BYTE> pixels;
@@ -225,6 +251,14 @@ private:
     // 在后台线程里真正去系统取图标，并转成 32 位像素
     bool ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
                          int& width, int& height);
+
+    // 在后台线程里取缩略图位图（IShellItemImageFactory），转成 32 位 BGRA 像素
+    bool ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
+                              int& width, int& height);
+
+    // 组装缩略图缓存 key：路径 + 大小 + 修改时间 + 边长 + 版本
+    std::wstring BuildThumbKey(const std::wstring& path, IconSize size,
+                               unsigned long long fileSize, const FILETIME& modified) const;
 
     // ---- 磁盘缓存（只服务 exe/lnk 这类"必须读文件"的图标）----
 
@@ -241,6 +275,9 @@ private:
     // 从磁盘读一条并塞进图像列表：
     //   返回 -1 表示没命中（调用方去问系统），-2 表示负缓存（确定取不到），>=0 是索引
     int LoadIconFromDisk(const std::wstring& key, IconSize size);
+
+    // 缩略图版本：从 thumbs 缓存读一条塞进对应档列表，返回口径同上
+    int LoadThumbFromDisk(const std::wstring& key, IconSize size);
 
     // 把刚挖出来的图标转成像素存盘（失败只影响下次还得重取）
     void SaveIconToDisk(const std::wstring& key, HICON icon);
@@ -277,6 +314,11 @@ private:
     std::map<std::wstring, int>                m_diskIndexCache;
     std::unordered_set<std::wstring>           m_diskNegativeKeys;    // 确认取不到的 key，不再重试
     std::unique_ptr<IconDiskCache>             m_diskCache;
+
+    // 缩略图磁盘成品缓存（thumbs 目录，200MB 预算）；和图标缓存分开算账
+    std::unique_ptr<IconDiskCache>             m_thumbDiskCache;
+    std::map<std::wstring, int>                m_thumbIndexCache;     // 缩略图 key → 本进程列表索引
+    std::unordered_set<std::wstring>           m_thumbNegativeKeys;  // 确定取不到缩略图的 key
 
     // 诊断：真正去系统"挖图标"的次数和合计耗时（验证磁盘缓存的收益靠它们）
     // 后台线程也会累加，所以用原子变量
