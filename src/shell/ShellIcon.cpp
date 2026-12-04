@@ -1148,64 +1148,38 @@ bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
         return false;
     }
 
-    // 建 side×side 的 32 位透明画布（DIBSection，位内存可直接读写）
-    BITMAPINFO canvasInfo = {};
-    canvasInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    canvasInfo.bmiHeader.biWidth       = side;
-    canvasInfo.bmiHeader.biHeight      = -side;   // 负高度 = 自上而下
-    canvasInfo.bmiHeader.biPlanes      = 1;
-    canvasInfo.bmiHeader.biBitCount    = 32;
-    canvasInfo.bmiHeader.biCompression = BI_RGB;
+    const int srcW = srcBm.bmWidth;
+    const int srcH = srcBm.bmHeight;
 
-    void* canvasBits = nullptr;
-    HBITMAP canvas = ::CreateDIBSection(nullptr, &canvasInfo, DIB_RGB_COLORS,
-                                        &canvasBits, nullptr, 0);
-    if (canvas == nullptr)
+    // 方案 A：直接用 GetDIBits 读源位图（和 48 档 ExtractIconBits 同一取法），
+    // 不再经自建 DIBSection + StretchBlt——GDI 位块传输不保证带 alpha，是黑底根因。
+    BITMAPINFO srcInfo = {};
+    srcInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    srcInfo.bmiHeader.biWidth       = srcW;
+    srcInfo.bmiHeader.biHeight      = -srcH;   // 负高度 = 自上而下
+    srcInfo.bmiHeader.biPlanes      = 1;
+    srcInfo.bmiHeader.biBitCount    = 32;
+    srcInfo.bmiHeader.biCompression = BI_RGB;
+
+    std::vector<BYTE> srcPixels(static_cast<size_t>(srcW) * srcH * 4u, 0);
+
+    HDC screenDc = ::GetDC(nullptr);
+    const int lines = ::GetDIBits(screenDc, hbmp, 0, srcH,
+                                  srcPixels.data(), &srcInfo, DIB_RGB_COLORS);
+    ::ReleaseDC(nullptr, screenDc);
+
+    if (lines == 0)
     {
         ::DeleteObject(hbmp);
         return false;
     }
 
-    std::vector<BYTE> canvasPixels(static_cast<size_t>(side) * side * 4u, 0);
-
-    HDC screenDc = ::GetDC(nullptr);
-    HDC srcDc    = ::CreateCompatibleDC(screenDc);
-    HDC dstDc    = ::CreateCompatibleDC(screenDc);
-    HBITMAP oldSrc = static_cast<HBITMAP>(::SelectObject(srcDc, hbmp));
-    HBITMAP oldDst = static_cast<HBITMAP>(::SelectObject(dstDc, canvas));
-
-    // 等比缩放后居中贴进画布（源图接口已保留宽高比，这里双保险）
-    const double scale = std::min(static_cast<double>(side) / srcBm.bmWidth,
-                                 static_cast<double>(side) / srcBm.bmHeight);
-    const int dw = std::max(1, static_cast<int>(srcBm.bmWidth  * scale + 0.5));
-    const int dh = std::max(1, static_cast<int>(srcBm.bmHeight * scale + 0.5));
-    const int dx = (side - dw) / 2;
-    const int dy = (side - dh) / 2;
-
-    ::SetStretchBltMode(dstDc, HALFTONE);
-    ::StretchBlt(dstDc, dx, dy, dw, dh, srcDc, 0, 0,
-                 srcBm.bmWidth, srcBm.bmHeight, SRCCOPY);
-
-    ::SelectObject(srcDc, oldSrc);
-    ::SelectObject(dstDc, oldDst);
-    ::DeleteDC(srcDc);
-    ::DeleteDC(dstDc);
-    ::ReleaseDC(nullptr, screenDc);
-
-    // DIBSection 的位内存就是画布像素，直接拷出来
-    if (canvasBits != nullptr)
-    {
-        std::memcpy(canvasPixels.data(), canvasBits, canvasPixels.size());
-    }
-
-    // GDI StretchBlt 不保证把源图的 alpha 通道带过来：画布初始 alpha 全是 0。
-    // 若整图 alpha 都是 0，说明透明通道丢了，列表按 alpha 混合就会透出黑底。
-    // 这里检测到通道丢失时按不透明补齐 alpha（照片类位图本就不透明；
-    // 真正带透明边缘的图标，后续再按源位深细化）。
+    // 整图 alpha 全 0（源是 24 位 / 无透明通道）时按不透明补齐；
+    // 带 alpha 的源（图标半透明边缘）原样保留。
     bool hasAlpha = false;
-    for (size_t index = 3; index < canvasPixels.size(); index += 4)
+    for (size_t index = 3; index < srcPixels.size(); index += 4)
     {
-        if (canvasPixels[index] != 0)
+        if (srcPixels[index] != 0)
         {
             hasAlpha = true;
             break;
@@ -1213,13 +1187,27 @@ bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
     }
     if (!hasAlpha)
     {
-        for (size_t index = 3; index < canvasPixels.size(); index += 4)
+        for (size_t index = 3; index < srcPixels.size(); index += 4)
         {
-            canvasPixels[index] = 255;
+            srcPixels[index] = 255;
         }
     }
 
-    ::DeleteObject(canvas);
+    // 纯内存把源图等比贴进 side×side 透明画布居中（不走 StretchBlt），
+    // 四周留透明；源接口已按 RESIZETOFIT 保留宽高比，这里只做居中放置。
+    std::vector<BYTE> canvasPixels(static_cast<size_t>(side) * side * 4u, 0);
+    const int dw = std::min(srcW, side);
+    const int dh = std::min(srcH, side);
+    const int dx = (side - dw) / 2;
+    const int dy = (side - dh) / 2;
+    for (int y = 0; y < dh; ++y)
+    {
+        const BYTE* srcRow = srcPixels.data() + static_cast<size_t>(y) * srcW * 4;
+        BYTE*       dstRow = canvasPixels.data() +
+                             (static_cast<size_t>(dy + y) * side + dx) * 4;
+        std::memcpy(dstRow, srcRow, static_cast<size_t>(dw) * 4);
+    }
+
     ::DeleteObject(hbmp);
 
     width  = side;
