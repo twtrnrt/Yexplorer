@@ -418,13 +418,13 @@ wchar_t DriveLetterFromParsingName(const std::wstring& parsingName)
 }
 
 // ----------------------------------------------------------------------------
-// 给盘符项补上「驱动器类型 + 容量」
+// 给盘符项补上「盘符 + 驱动器类型」（只做本地查询，很快）
 //
-// 只在后台枚举线程里调用（查容量会碰磁盘，不能在界面线程做）。
-// 网络盘也查（系统自带的此电脑同样显示网络盘的容量和占用条），
-// 只有「无效根目录」和「光驱里没盘」这两种查了也没意义的情况才跳过。
+// 容量不在这段填：GetDiskFreeSpaceExW 对掉线 / 不可达的网络盘会同步阻塞到超时，
+// 放在枚举同步段会拖住首屏。容量由后台线程调 shell::FillDriveCapacity 补，
+// 查到再回填到列表。
 // ----------------------------------------------------------------------------
-void FillDriveInfo(shell::ShellEntry& entry)
+void FillDriveBasic(shell::ShellEntry& entry)
 {
     const wchar_t letter = DriveLetterFromParsingName(entry.fullPath);
     if (letter == 0)
@@ -435,32 +435,11 @@ void FillDriveInfo(shell::ShellEntry& entry)
     const std::wstring rootPath = std::wstring(1, letter) + L":\\";
 
     // 先把盘符记下来：排序要用（驱动器按盘符字母排，不按显示名）。
-    // 放在下面几个提前 return 之前，保证空光驱这类查不到容量的项也有盘符。
     entry.driveLetter = letter;
 
     entry.driveType = static_cast<int>(::GetDriveTypeW(rootPath.c_str()));
-
-    // 无效的根目录：查容量没意义，跳过。
-    // 网络盘（DRIVE_REMOTE）、光驱（DRIVE_CDROM）也不查容量：掉线 / 不可达时
-    // GetDiskFreeSpaceExW 会同步阻塞到超时（实测约 20 秒），首屏被它拖住。
-    // 这里只记盘符和驱动器类型，容量留空；本地固定 / 可移动盘照常查。
-    if (entry.driveType == DRIVE_NO_ROOT_DIR ||
-        entry.driveType == DRIVE_REMOTE ||
-        entry.driveType == DRIVE_CDROM)
-    {
-        return;
-    }
-
-    ULARGE_INTEGER freeBytes  = {};
-    ULARGE_INTEGER totalBytes = {};
-    ULARGE_INTEGER totalFree  = {};
-
-    if (::GetDiskFreeSpaceExW(rootPath.c_str(), &freeBytes, &totalBytes, &totalFree))
-    {
-        entry.diskFree  = freeBytes.QuadPart;
-        entry.diskTotal = totalBytes.QuadPart;
-    }
 }
+
 
 } // namespace
 
@@ -973,15 +952,14 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             // Shell 只当它是普通文件，但它确实是个压缩包）。
             const bool extensionIsContainer = IsContainerFileExtension(entry.fullPath);
 
-            // 网络盘（UNC / 映射盘）、光驱不做这次磁盘属性校正：
-            // 对掉线 / 不可达的 SMB 盘，GetFileAttributesW 会同步阻塞到超时（实测约 20 秒），
-            // 而这类项本来就是文件夹 / 设备，zip 纠偏对它们没有意义。保留 Shell 判断即可。
-            const UINT driveType = ::GetDriveTypeW(entry.fullPath.c_str());
-            const bool skipDiskProbe = (driveType == DRIVE_REMOTE || driveType == DRIVE_CDROM);
+            // 盘根（C:\、W:\ 这种）不可能是压缩包，查它属性结果什么都不改；掉线网络盘根
+            // 查属性还会同步阻塞到超时，所以盘根直接豁免这段纠偏。普通文件 / 文件夹
+            // （含在线网络盘内部项）照旧按真实磁盘属性纠回来。
+            const bool entryIsDrive = DriveLetterFromParsingName(entry.fullPath) != 0;
 
             if ((entry.canEnter || extensionIsContainer) &&
                 !entry.fullPath.empty() && IsFileSystemPath(entry.fullPath) &&
-                !skipDiskProbe)
+                !entryIsDrive)
             {
                 auto tReal = std::chrono::steady_clock::now();
                 realAttributes = ::GetFileAttributesW(WithLongPathPrefix(entry.fullPath).c_str());
@@ -1023,7 +1001,7 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             // HIDDEN）位。拿根目录属性去判定盘本身，会把驱动器误标成系统文件，
             // 只开「显示隐藏文件」时就被过滤掉——资源管理器的此电脑从不按盘根
             // 目录属性过滤驱动器。这里直接跳过，驱动器始终保留。
-            const bool entryIsDrive = DriveLetterFromParsingName(entry.fullPath) != 0;
+            // （entryIsDrive 已在上面压缩包纠偏段算出，这里复用）
 
             if (needHidden && !entry.fullPath.empty() && !entryIsDrive)
             {
@@ -1135,11 +1113,12 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 continue;
             }
 
-            // 是盘符的话，顺手把「驱动器类型 + 容量」查出来（平铺视图要用）
+            // 是盘符的话，先把盘符 / 驱动器类型记下来（排序、分组要用）。
+            // 容量不在这段查，放后台线程补，避免掉线网络盘阻塞首屏。
             if (entry.isFolder)
             {
                 auto tDrive = std::chrono::steady_clock::now();
-                FillDriveInfo(entry);
+                FillDriveBasic(entry);
                 msDrive += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - tDrive).count();
             }
@@ -1470,6 +1449,36 @@ bool IsDriveRootPath(const std::wstring& path)
     }
 
     return (path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z');
+}
+
+// ----------------------------------------------------------------------------
+// 后台补查盘符项的容量（会碰磁盘，掉线 / 不可达的网络盘可能阻塞到超时，
+// 只能在后台线程调，不能在枚举同步段 / 界面线程做）。
+// 查不到、盘不存在就保持 diskFree / diskTotal 为 0，界面留空不显示容量条。
+// 进这个函数前，driveLetter / driveType 已由 FillDriveBasic 填好。
+// ----------------------------------------------------------------------------
+void FillDriveCapacity(ShellEntry& entry)
+{
+    if (entry.driveLetter == 0)
+    {
+        return;
+    }
+
+    const std::wstring rootPath = std::wstring(1, entry.driveLetter) + L":\\";
+    if (entry.driveType == DRIVE_NO_ROOT_DIR)
+    {
+        return;
+    }
+
+    ULARGE_INTEGER freeBytes  = {};
+    ULARGE_INTEGER totalBytes = {};
+    ULARGE_INTEGER totalFree  = {};
+
+    if (::GetDiskFreeSpaceExW(rootPath.c_str(), &freeBytes, &totalBytes, &totalFree))
+    {
+        entry.diskFree  = freeBytes.QuadPart;
+        entry.diskTotal = totalBytes.QuadPart;
+    }
 }
 
 // ----------------------------------------------------------------------------

@@ -1551,6 +1551,67 @@ void FileListView::ApplyOverlayIndices(const std::wstring& path,
     }
 }
 
+void FileListView::ApplyDriveInfo(const std::wstring& path,
+                                  const std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>& updates)
+{
+    // 数据还没到 / 用户已经切到别的目录：这批结果作废（不能把 A 目录的容量贴到 B 目录）
+    if (m_result == nullptr || updates.empty() ||
+        _wcsicmp(m_result->path.c_str(), path.c_str()) != 0)
+    {
+        return;
+    }
+
+    // 路径 → 行号。补查结果按枚举顺序给，界面这份已按用户排序重排过，只能按路径对回来。
+    std::unordered_map<std::wstring, size_t> indexByPath;
+    indexByPath.reserve(m_result->entries.size());
+    for (size_t i = 0; i < m_result->entries.size(); ++i)
+    {
+        const std::wstring& fullPath = m_result->entries[i].fullPath;
+        if (fullPath.empty())
+        {
+            continue;
+        }
+        std::wstring lowered = fullPath;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+        indexByPath.emplace(std::move(lowered), i);
+    }
+
+    bool changed = false;
+    for (const auto& [fullPath, capacity] : updates)
+    {
+        const uint64_t freeBytes  = capacity.first;
+        const uint64_t totalBytes = capacity.second;
+        if (totalBytes == 0)
+        {
+            continue;
+        }
+
+        std::wstring lowered = fullPath;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+
+        auto found = indexByPath.find(lowered);
+        if (found == indexByPath.end())
+        {
+            continue;   // 补查期间这一项被删了/改名了：跳过
+        }
+
+        shell::ShellEntry& entry = m_result->entries[found->second];
+        if (entry.diskFree != freeBytes || entry.diskTotal != totalBytes)
+        {
+            entry.diskFree  = freeBytes;
+            entry.diskTotal = totalBytes;
+            changed = true;
+        }
+    }
+
+    // 容量是整批到的，一次全刷即可，没必要逐行挑。
+    if (changed && m_hWnd != nullptr && !m_result->entries.empty())
+    {
+        ListView_RedrawItems(m_hWnd, 0, static_cast<int>(m_result->entries.size()) - 1);
+        ::UpdateWindow(m_hWnd);
+    }
+}
+
 // ============================================================================
 // 还原选中 / 滚动位置
 // ============================================================================
