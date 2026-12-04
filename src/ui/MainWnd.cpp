@@ -141,6 +141,10 @@ static const UINT WM_APP_SELECTION_CHANGED = WM_APP + 7;
 // （列表早就显示了，这条只是"补角标"；数据在 MainWindow::m_overlayUpdates / m_overlayPath）
 static const UINT WM_APP_OVERLAY_DONE = WM_APP + 8;
 
+// 自定义消息：后台网络盘容量查完了，按路径把可用 / 总容量补到列表项上
+// （列表早就显示了，这条只是"补容量"；数据在 MainWindow::m_driveUpdates / m_drivePath）
+static const UINT WM_APP_DRIVE_DONE = WM_APP + 9;
+
 // 起始路径
 static const wchar_t* kInitialPath = L"C:\\";
 
@@ -423,6 +427,9 @@ MainWindow::~MainWindow()
         m_shellNewThread.join();
     }
     m_menuIcons.Shutdown();
+
+    // 收尾后台网络盘容量池两条复用线程
+    ShutdownDriveCapacityPool();
 
     if (m_hAccelerator != nullptr)
     {
@@ -1627,6 +1634,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     // --------------------------------------------------------------
     case WM_APP_OVERLAY_DONE:
         OnOverlayDone();
+        return 0;
+
+    // --------------------------------------------------------------
+    // 后台网络盘容量查完：列表已经在屏幕上，这里只补容量
+    // --------------------------------------------------------------
+    case WM_APP_DRIVE_DONE:
+        OnDriveDone();
         return 0;
 
     // --------------------------------------------------------------
@@ -4381,6 +4395,10 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     {
         m_enumThread.join();
     }
+
+    // 作废旧一批后台容量任务：旧任务查到的结果回来时批次号对不上，直接丢弃，
+    // 不会贴到已经切换后的新目录上。
+    ++m_driveBatch;
 
     // 不再等待后台文件作业收尾：复制 / 移动 / 删除在各自线程跑，
     // 导航、开标签、切标签都不该被它堵住。作业完成会自己发
@@ -9097,6 +9115,149 @@ void MainWindow::OnOverlayDone()
     m_fileListView.ApplyOverlayIndices(path, *updates);
 }
 
+// ----------------------------------------------------------------------------
+// 后台网络盘容量池
+//
+// 掉线网络盘首次查容量会阻塞 11~21 秒且中途掐不断，不能放进枚举首屏同步段。
+// 这里把网络盘项投递到两条复用工作线程：在线盘几毫秒补上容量，掉线盘在后台
+// 超时留空；切目录只递增 m_driveBatch 作废旧任务，不等后台线程收尾。
+// ----------------------------------------------------------------------------
+void MainWindow::EnqueueDriveCapacity(const std::shared_ptr<shell::EnumerateResult>& result)
+{
+    if (result == nullptr)
+    {
+        return;
+    }
+
+    const unsigned long long batch = m_driveBatch.load();
+    {
+        std::lock_guard<std::mutex> lock(m_driveMutex);
+        for (const auto& e : result->entries)
+        {
+            if (e.driveType == DRIVE_REMOTE)
+            {
+                DriveCapacityTask task;
+                task.fullPath    = e.fullPath;
+                task.entryPath    = result->path;
+                task.driveLetter = e.driveLetter;
+                task.driveType   = e.driveType;
+                task.uncPath     = e.uncPath;
+                task.batchId     = batch;
+                m_driveQueue.push_back(std::move(task));
+            }
+        }
+
+        if (!m_driveQueue.empty())
+        {
+            StartDriveCapacityWorkers();
+            m_driveCv.notify_all();
+        }
+    }
+}
+
+void MainWindow::StartDriveCapacityWorkers()
+{
+    // 调用方已持 m_driveMutex。首次有网络盘任务时起两条复用工作线程，之后一直复用。
+    if (!m_driveWorkers.empty())
+    {
+        return;
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        m_driveWorkers.emplace_back([this]() { DriveCapacityWorkerLoop(); });
+    }
+}
+
+void MainWindow::DriveCapacityWorkerLoop()
+{
+    while (true)
+    {
+        DriveCapacityTask task;
+        {
+            std::unique_lock<std::mutex> lock(m_driveMutex);
+            m_driveCv.wait(lock, [this]() { return m_driveStop.load() || !m_driveQueue.empty(); });
+            if (m_driveStop.load())
+            {
+                return;
+            }
+            task = std::move(m_driveQueue.front());
+            m_driveQueue.pop_front();
+        }
+
+        // 本批次已被新枚举作废：不再查询，结果也不回填。
+        if (task.batchId != m_driveBatch.load())
+        {
+            continue;
+        }
+
+        uint64_t freeBytes  = 0;
+        uint64_t totalBytes = 0;
+        const bool ok = shell::QueryDriveCapacity(task.driveLetter, task.driveType,
+                                                  task.uncPath, freeBytes, totalBytes);
+
+        // 查询期间用户已切走目录：丢弃，不能贴到新目录上。
+        if (!ok || task.batchId != m_driveBatch.load())
+        {
+            continue;
+        }
+
+        {
+            // 回填槽和角标结果槽一样由 m_resultMutex 保护。
+            std::lock_guard<std::mutex> lock(m_resultMutex);
+            if (m_driveUpdates == nullptr)
+            {
+                m_driveUpdates = std::make_shared<std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>>();
+            }
+            m_driveUpdates->emplace_back(task.fullPath, std::make_pair(freeBytes, totalBytes));
+            m_drivePath = task.entryPath;
+        }
+
+        if (m_hWnd != nullptr)
+        {
+            ::PostMessageW(m_hWnd, WM_APP_DRIVE_DONE, 0, 0);
+        }
+    }
+}
+
+void MainWindow::OnDriveDone()
+{
+    std::shared_ptr<std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>> updates;
+    std::wstring path;
+
+    {
+        std::lock_guard<std::mutex> lock(m_resultMutex);
+        updates = std::move(m_driveUpdates);
+        path    = m_drivePath;
+        m_driveUpdates.reset();
+        m_drivePath.clear();
+    }
+
+    if (updates == nullptr || updates->empty())
+    {
+        return;
+    }
+
+    // 列表控件自己再核对一次「当前目录是不是这批结果对应的目录」，已切走就整批丢掉。
+    m_fileListView.ApplyDriveInfo(path, *updates);
+}
+
+void MainWindow::ShutdownDriveCapacityPool()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_driveMutex);
+        m_driveStop.store(true);
+        m_driveCv.notify_all();
+    }
+    for (auto& t : m_driveWorkers)
+    {
+        if (t.joinable())
+        {
+            t.join();
+        }
+    }
+    m_driveWorkers.clear();
+}
+
 void MainWindow::OnEnumerationDone()
 {
     std::shared_ptr<shell::EnumerateResult> result;
@@ -9269,6 +9430,10 @@ void MainWindow::OnEnumerationDone()
 
     m_fileListView.MergeResult(result);   // 最小范围更新，只重绘变化的部分
     const auto tFill = std::chrono::steady_clock::now();
+
+    // 列表已经在屏幕上：把网络盘项交给后台容量池补容量。在线盘几毫秒补上，
+    // 掉线盘在后台超时留空，不在首屏同步等待。
+    EnqueueDriveCapacity(result);
 
     // 切标签带过来的选中/滚动位置：等结果到了再恢复
     if (!m_pendingSelection.empty())

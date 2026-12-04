@@ -1129,14 +1129,18 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 continue;
             }
 
-            // 是盘符的话，记下盘符 / 类型并查容量（平铺视图要用）。
-            // 网络盘走 UNC 路径查：掉线盘约几十毫秒就快速失败，不会像盘符路径那样
-            // 走满 SMB 超时，容量随列表第一时间带上，不必再放后台回填。
+            // 是盘符的话，记下盘符 / 类型。
+            // 本地固定 / 可移动 / 光驱容量在这段同步查（几毫秒，首屏带出）；
+            // 网络盘（DRIVE_REMOTE）容量丢给后台容量池：掉线盘首次查会阻塞
+            // 11~21 秒，放同步段会把首屏卡死，在线盘由后台几毫秒补上。
             if (entry.isFolder)
             {
                 auto tDrive = std::chrono::steady_clock::now();
                 FillDriveBasic(entry);
-                FillDriveCapacity(entry);
+                if (entry.driveType != DRIVE_REMOTE)
+                {
+                    FillDriveCapacity(entry);
+                }
                 msDrive += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - tDrive).count();
             }
@@ -1475,38 +1479,58 @@ bool IsDriveRootPath(const std::wstring& path)
 // 查不到、盘不存在就保持 diskFree / diskTotal 为 0，界面留空不显示容量条。
 // 进这个函数前，driveLetter / driveType 已由 FillDriveBasic 填好。
 // ----------------------------------------------------------------------------
-void FillDriveCapacity(ShellEntry& entry)
+bool QueryDriveCapacity(wchar_t letter, int driveType, const std::wstring& uncPath,
+                        uint64_t& freeOut, uint64_t& totalOut)
 {
-    if (entry.driveLetter == 0)
+    freeOut  = 0;
+    totalOut = 0;
+
+    if (letter == 0)
     {
-        return;
+        return false;
     }
 
-    if (entry.driveType == DRIVE_NO_ROOT_DIR)
+    if (driveType == DRIVE_NO_ROOT_DIR)
     {
-        return;
+        return false;
     }
 
     // 网络盘优先走 UNC 共享名路径：掉线映射盘用盘符路径会走满 SMB 超时
-    // （实测约 21 秒），走 UNC 探测通常几十毫秒就快速失败；取不到 UNC 再退回盘符。
+    // （实测约 21 秒）；取不到 UNC 再退回盘符。注意掉线盘无论哪条路径首次
+    // 都可能阻塞 11~21 秒，所以本函数只能在后台线程调。
     std::wstring queryPath;
-    if (entry.driveType == DRIVE_REMOTE && !entry.uncPath.empty())
+    if (driveType == DRIVE_REMOTE && !uncPath.empty())
     {
-        queryPath = entry.uncPath;
+        queryPath = uncPath;
     }
     else
     {
-        queryPath = std::wstring(1, entry.driveLetter) + L":\\";
+        queryPath = std::wstring(1, letter) + L":\\";
     }
 
     ULARGE_INTEGER freeBytes  = {};
     ULARGE_INTEGER totalBytes = {};
     ULARGE_INTEGER totalFree  = {};
 
-    if (::GetDiskFreeSpaceExW(queryPath.c_str(), &freeBytes, &totalBytes, &totalFree))
+    if (!::GetDiskFreeSpaceExW(queryPath.c_str(), &freeBytes, &totalBytes, &totalFree))
     {
-        entry.diskFree  = freeBytes.QuadPart;
-        entry.diskTotal = totalBytes.QuadPart;
+        return false;
+    }
+
+    freeOut  = freeBytes.QuadPart;
+    totalOut = totalBytes.QuadPart;
+    return totalOut != 0;
+}
+
+void FillDriveCapacity(ShellEntry& entry)
+{
+    uint64_t freeBytes = 0;
+    uint64_t totalBytes = 0;
+    if (QueryDriveCapacity(entry.driveLetter, entry.driveType, entry.uncPath,
+                           freeBytes, totalBytes))
+    {
+        entry.diskFree  = freeBytes;
+        entry.diskTotal = totalBytes;
     }
 }
 

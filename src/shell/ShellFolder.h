@@ -330,6 +330,21 @@ bool IsDriveRootPath(const std::wstring& path);
 void FillDriveCapacity(ShellEntry& entry);
 
 // ----------------------------------------------------------------------------
+// 纯容量查询（不碰 ShellEntry，便于后台线程复用）。
+//
+// 参数：
+//   letter    —— 盘符字母（'C'）；0 表示不是驱动器
+//   driveType —— GetDriveType 返回值
+//   uncPath   —— 网络盘对应的 UNC 路径（本地盘 / 光驱为空）
+//   freeOut   —— 出参：可用字节数
+//   totalOut  —— 出参：总字节数
+// 返回：查到有效容量返回 true；盘不存在 / 查询失败 / 容量为 0 返回 false。
+// 注意：掉线网络盘首次调用会阻塞到 SMB 超时（实测 11~21 秒），只能在后台线程调。
+// ----------------------------------------------------------------------------
+bool QueryDriveCapacity(wchar_t letter, int driveType, const std::wstring& uncPath,
+                        uint64_t& freeOut, uint64_t& totalOut);
+
+// ----------------------------------------------------------------------------
 // 判断某个路径是不是「真实文件系统里的路径」（C:\... 或 \\server\share\...）
 //
 // 控制面板、"此电脑"里的控制项都是 Shell 命名空间里的虚拟对象，路径形如

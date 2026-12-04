@@ -31,6 +31,8 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <condition_variable>
+#include <deque>
 
 #include "core/AsyncTask.h"
 #include "core/FolderWatcher.h"
@@ -592,6 +594,15 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 后台角标判定完成：按路径把 overlayIndex 补到当前列表项上（列表可能已换目录，需核对）
     void OnOverlayDone();
 
+    // 把本次枚举里的网络盘项投递到后台容量池（在线盘快补，掉线盘后台超时留空）
+    void EnqueueDriveCapacity(const std::shared_ptr<shell::EnumerateResult>& result);
+
+    // 懒启动两条复用工作线程；工作线程循环；后台容量回填消息处理；析构收尾
+    void StartDriveCapacityWorkers();
+    void DriveCapacityWorkerLoop();
+    void OnDriveDone();
+    void ShutdownDriveCapacityPool();
+
     // Shell 窗口集成（实验性，默认关）：按设置注册/注销
     void SyncShellWindowRegistration();
 
@@ -1020,6 +1031,30 @@ private:
     // 和 m_result 一样由 m_resultMutex 保护
     std::shared_ptr<std::vector<std::pair<std::wstring, int>>> m_overlayUpdates;
     std::wstring                                 m_overlayPath;
+
+    // ---- 后台网络盘容量查询（限并发 2，懒启动常驻）----
+    //
+    // 掉线网络盘首次查容量会阻塞 11~21 秒且中途掐不断，不能放进枚举首屏同步段。
+    // 网络盘项丢给两条复用工作线程：在线盘几毫秒补上容量，掉线盘在后台超时留空；
+    // 切目录只递增批次号作废旧任务，不等后台线程收尾。
+    struct DriveCapacityTask
+    {
+        std::wstring fullPath;        // 条目完整路径（回填按路径对行号）
+        std::wstring entryPath;       // 本批次所属目录路径（回填前校验目录一致）
+        wchar_t      driveLetter = 0;
+        int          driveType = 0;
+        std::wstring uncPath;
+        unsigned long long batchId = 0;
+    };
+    std::mutex                                   m_driveMutex;
+    std::condition_variable                      m_driveCv;
+    std::deque<DriveCapacityTask>                m_driveQueue;
+    std::vector<std::thread>                     m_driveWorkers;
+    std::atomic<bool>                            m_driveStop{ false };
+    std::atomic<unsigned long long>              m_driveBatch{ 0 };
+    // 后台容量回填结果槽（类比 m_overlayUpdates）：路径 → (可用字节, 总字节)
+    std::shared_ptr<std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>> m_driveUpdates;
+    std::wstring                                 m_drivePath;
 
     // ---- 当前窗口标题 ----
     // 记一份，只在标题真的变了才去设置：

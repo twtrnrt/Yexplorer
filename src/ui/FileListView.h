@@ -135,6 +135,12 @@ public:
     void ApplyOverlayIndices(const std::wstring& path,
                              const std::vector<std::pair<std::wstring, int>>& updates);
 
+    // 后台网络盘容量查完后补容量：按完整路径找到对应项，改 diskFree / diskTotal 再重画。
+    // path 是查询针对的目录，和当前显示目录不一致（用户已切走）就整批忽略。
+    // updates 每项：条目完整路径 → (可用字节, 总字节)。
+    void ApplyDriveInfo(const std::wstring& path,
+                        const std::vector<std::pair<std::wstring, std::pair<uint64_t, uint64_t>>>& updates);
+
     // 设置「被剪切的项」：这些行显示成半透明灰（和资源管理器一致）
     void SetCutPaths(const std::vector<std::wstring>& paths);
 
