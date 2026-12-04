@@ -288,8 +288,44 @@ HICON CreateTransparentIcon(int side)
         return nullptr;
     }
 
-    std::vector<BYTE> pixels(static_cast<size_t>(side) * static_cast<size_t>(side) * 4u, 0);
-    return CreateIconFromBits(side, side, pixels);
+    // 彩色位图：32 位全 0（BGRA 全 0）
+    BITMAPINFO colorInfo = {};
+    colorInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    colorInfo.bmiHeader.biWidth       = side;
+    colorInfo.bmiHeader.biHeight      = -side;
+    colorInfo.bmiHeader.biPlanes      = 1;
+    colorInfo.bmiHeader.biBitCount    = 32;
+    colorInfo.bmiHeader.biCompression = BI_RGB;
+
+    void*   colorBits   = nullptr;
+    HBITMAP colorBitmap = ::CreateDIBSection(nullptr, &colorInfo, DIB_RGB_COLORS,
+                                             &colorBits, nullptr, 0);
+    if (colorBitmap == nullptr)
+    {
+        return nullptr;
+    }
+    if (colorBits != nullptr)
+    {
+        std::memset(colorBits, 0, static_cast<size_t>(side) * side * 4u);
+    }
+
+    // 掩码全 1：1 位掩码里 1 = 全透明。占位要的就是什么都不显示；
+    // 若掩码给全 0（不透明），彩色位的黑色会被实打实画出来，形成黑色色块。
+    const int maskStride = ((side + 15) / 16) * 2;   // CreateBitmap 的 1 位位图按 2 字节对齐
+    std::vector<BYTE> maskBits(static_cast<size_t>(maskStride) * side, 0xFF);
+    HBITMAP maskBitmap = ::CreateBitmap(side, side, 1, 1, maskBits.data());
+
+    ICONINFO info = {};
+    info.fIcon    = TRUE;
+    info.hbmColor = colorBitmap;
+    info.hbmMask  = maskBitmap;
+
+    HICON icon = ::CreateIconIndirect(&info);
+
+    ::DeleteObject(colorBitmap);
+    if (maskBitmap != nullptr) { ::DeleteObject(maskBitmap); }
+
+    return icon;
 }
 
 } // namespace
