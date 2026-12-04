@@ -34,8 +34,10 @@
 #include <shlwapi.h>      // StrRetToBufW
 #include <propkey.h>      // PKEY_Size / PKEY_DateModified
 #include <knownfolders.h> // FOLDERID_Desktop
+#include <winnetwk.h>     // WNetGetConnection（映射盘盘符 → UNC）
 
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "mpr.lib")
 
 namespace
 {
@@ -438,6 +440,20 @@ void FillDriveBasic(shell::ShellEntry& entry)
     entry.driveLetter = letter;
 
     entry.driveType = static_cast<int>(::GetDriveTypeW(rootPath.c_str()));
+
+    // 网络盘：顺手记下它映射的 UNC 路径，供后台查容量时优先走 UNC。
+    // 掉线映射盘用盘符路径查容量会走满 SMB 超时（实测约 21 秒），
+    // 走 UNC 共享名探测通常几十毫秒就快速失败。
+    if (entry.driveType == DRIVE_REMOTE)
+    {
+        wchar_t uncBuffer[512] = {};
+        DWORD   uncLength = static_cast<DWORD>(_countof(uncBuffer));
+        const std::wstring deviceName = std::wstring(1, letter) + L":";
+        if (::WNetGetConnectionW(deviceName.c_str(), uncBuffer, &uncLength) == NO_ERROR)
+        {
+            entry.uncPath = uncBuffer;
+        }
+    }
 }
 
 
@@ -1464,17 +1480,28 @@ void FillDriveCapacity(ShellEntry& entry)
         return;
     }
 
-    const std::wstring rootPath = std::wstring(1, entry.driveLetter) + L":\\";
     if (entry.driveType == DRIVE_NO_ROOT_DIR)
     {
         return;
+    }
+
+    // 网络盘优先走 UNC 共享名路径：掉线映射盘用盘符路径会走满 SMB 超时
+    // （实测约 21 秒），走 UNC 探测通常几十毫秒就快速失败；取不到 UNC 再退回盘符。
+    std::wstring queryPath;
+    if (entry.driveType == DRIVE_REMOTE && !entry.uncPath.empty())
+    {
+        queryPath = entry.uncPath;
+    }
+    else
+    {
+        queryPath = std::wstring(1, entry.driveLetter) + L":\\";
     }
 
     ULARGE_INTEGER freeBytes  = {};
     ULARGE_INTEGER totalBytes = {};
     ULARGE_INTEGER totalFree  = {};
 
-    if (::GetDiskFreeSpaceExW(rootPath.c_str(), &freeBytes, &totalBytes, &totalFree))
+    if (::GetDiskFreeSpaceExW(queryPath.c_str(), &freeBytes, &totalBytes, &totalFree))
     {
         entry.diskFree  = freeBytes.QuadPart;
         entry.diskTotal = totalBytes.QuadPart;
