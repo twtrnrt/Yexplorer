@@ -296,13 +296,12 @@ private:
     wil::com_ptr<IImageList> m_systemImageList;       // 系统小图标图像列表（16px）
     wil::com_ptr<IImageList> m_mediumSystemImageList; // 系统中图标图像列表（32px）
     wil::com_ptr<IImageList> m_largeSystemImageList;  // 系统大图标图像列表（48px）
-    wil::com_ptr<IImageList> m_jumboSystemImageList;  // 系统 Jumbo 图像列表（256px）
     HIMAGELIST               m_hImageList        = nullptr;
     HIMAGELIST               m_hMediumImageList  = nullptr;
     HIMAGELIST               m_hLargeImageList   = nullptr;
     HIMAGELIST               m_hList96           = nullptr;  // 2.4：自建 96px 列表
     HIMAGELIST               m_hList128         = nullptr;  // 2.4：自建 128px 列表
-    HIMAGELIST               m_hJumboList       = nullptr;  // 2.4：256px 系统 Jumbo 列表
+    HIMAGELIST               m_hJumboList       = nullptr;  // 2.4：自建 256px 列表
 
     // 缓存分两套：小图标一套、大图标一套（两种尺寸的索引彼此不通用）
     std::unordered_map<std::wstring, int> m_extensionIconCache;       // 扩展名 → 小图标索引
@@ -340,11 +339,12 @@ private:
     std::mutex                       m_readyMutex;
     std::vector<IconReady>           m_readyIcons;
 
-    // 全透明占位图标（16 / 48 / 96 / 128）的索引
+    // 全透明占位图标（16 / 48 / 96 / 128 / 256）的索引
     int m_placeholderSmall = -1;
     int m_placeholderLarge = -1;
     int m_placeholder96     = -1;
     int m_placeholder128   = -1;
+    int m_placeholder256    = -1;
 
     // 快捷方式箭头 overlay（16 / 48 各一份，懒加载；nullptr 表示还没取到）
     HICON m_arrowSmall  = nullptr;

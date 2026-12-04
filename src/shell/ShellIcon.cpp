@@ -320,16 +320,16 @@ IconCache::~IconCache()
                      L" ms（平均 " + std::to_wstring(averageMs) + L" ms/次）");
     }
 
-    // m_systemImageList / m_mediumSystemImageList / m_largeSystemImageList /
-    // m_jumboSystemImageList 由 wil::com_ptr 自动释放
+    // m_systemImageList / m_mediumSystemImageList / m_largeSystemImageList
+    // 由 wil::com_ptr 自动释放
     m_hImageList       = nullptr;
     m_hMediumImageList = nullptr;
     m_hLargeImageList  = nullptr;
 
-    // 96 / 128 自建列表是我们自己创建的，需要显式销毁
+    // 96 / 128 / 256 自建列表是我们自己创建的，需要显式销毁
     if (m_hList96   != nullptr) { ::ImageList_Destroy(m_hList96);   m_hList96   = nullptr; }
     if (m_hList128 != nullptr) { ::ImageList_Destroy(m_hList128); m_hList128 = nullptr; }
-    m_hJumboList = nullptr;
+    if (m_hJumboList != nullptr) { ::ImageList_Destroy(m_hJumboList); m_hJumboList = nullptr; }
 
     // 快捷方式箭头是我们自己从系统列表 GetIcon 取出来的，需要自己销毁
     if (m_arrowSmall  != nullptr) { ::DestroyIcon(m_arrowSmall);  m_arrowSmall  = nullptr; }
@@ -369,12 +369,9 @@ bool IconCache::Initialize()
         m_hLargeImageList = reinterpret_cast<HIMAGELIST>(m_largeSystemImageList.get());
     }
 
-    // 256px 档：系统现成 Jumbo 列表（SHIL_JUMBO）。拿不到就退回 48 大列表兜底。
-    if (SUCCEEDED(::SHGetImageList(SHIL_JUMBO, IID_PPV_ARGS(m_jumboSystemImageList.put())))
-        && m_jumboSystemImageList != nullptr)
-    {
-        m_hJumboList = reinterpret_cast<HIMAGELIST>(m_jumboSystemImageList.get());
-    }
+    // 256px 档：自建 256 列表。系统 Jumbo 是共享列表，不允许往里追加自定义图标，
+    // 硬塞会追加失败 → 空白格，所以这里和 96/128 一样自己建。
+    m_hJumboList = ::ImageList_Create(256, 256, ILC_COLOR32 | ILC_MASK, 32, 16);
 
     // 96 / 128px 档：系统没有现成列表，自建对应边长的 32 位列表。
     // 后台提取的大图标的像素转成 HICON 后追加进这里，槽位尺寸随档位走，不会被压回 48。
@@ -412,6 +409,14 @@ bool IconCache::Initialize()
         if (HICON p = CreateTransparentIcon(128))
         {
             m_placeholder128 = ::ImageList_ReplaceIcon(m_hList128, -1, p);
+            ::DestroyIcon(p);
+        }
+    }
+    if (m_hJumboList != nullptr)
+    {
+        if (HICON p = CreateTransparentIcon(256))
+        {
+            m_placeholder256 = ::ImageList_ReplaceIcon(m_hJumboList, -1, p);
             ::DestroyIcon(p);
         }
     }
@@ -1015,7 +1020,7 @@ int IconCache::PlaceholderIndex(IconSize size) const
     {
     case IconSize::Extra96:   return m_placeholder96;
     case IconSize::Extra128:  return m_placeholder128;
-    case IconSize::Extra256:  return 0;   // Jumbo 为系统共享列表，不往里塞占位，取不到用默认槽
+    case IconSize::Extra256:  return m_placeholder256;
     case IconSize::Large:      return m_placeholderLarge;
     case IconSize::Medium:     return m_placeholderLarge;
     case IconSize::Small:
@@ -1191,6 +1196,27 @@ bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
     if (canvasBits != nullptr)
     {
         std::memcpy(canvasPixels.data(), canvasBits, canvasPixels.size());
+    }
+
+    // GDI StretchBlt 不保证把源图的 alpha 通道带过来：画布初始 alpha 全是 0。
+    // 若整图 alpha 都是 0，说明透明通道丢了，列表按 alpha 混合就会透出黑底。
+    // 这里检测到通道丢失时按不透明补齐 alpha（照片类位图本就不透明；
+    // 真正带透明边缘的图标，后续再按源位深细化）。
+    bool hasAlpha = false;
+    for (size_t index = 3; index < canvasPixels.size(); index += 4)
+    {
+        if (canvasPixels[index] != 0)
+        {
+            hasAlpha = true;
+            break;
+        }
+    }
+    if (!hasAlpha)
+    {
+        for (size_t index = 3; index < canvasPixels.size(); index += 4)
+        {
+            canvasPixels[index] = 255;
+        }
     }
 
     ::DeleteObject(canvas);

@@ -26,6 +26,7 @@
 // WIL：COM 智能指针与 HRESULT 工具
 #include <wil/com.h>
 #include <wil/result.h>
+#include <chrono>
 
 #include <shlobj.h>       // SHCreateItemFromParsingName 等
 #include <shobjidl.h>     // IShellItem2 / IEnumIDList / IShellFolder
@@ -749,6 +750,9 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
 
     try
     {
+        // 2.4 排查：枚举各步骤分段计时（定位首屏卡在绑定文件夹 / 枚举器 / 逐项取信息）
+        const auto tEnumEnter = std::chrono::steady_clock::now();
+
         // ---------------- 第 1-2 步：路径 → IShellFolder ----------------
         wil::com_ptr<IShellFolder> folder;
 
@@ -809,6 +813,7 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 ::SHGetIDListFromObject(static_cast<IUnknown*>(shellItem.get()), &folderPidl);
             }
         }
+        const auto tBound = std::chrono::steady_clock::now();
 
         // ---------------- 第 3 步：拿枚举器 ----------------
         // SHCONTF_FOLDERS   —— 要文件夹
@@ -836,6 +841,12 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
         }
 
         THROW_IF_FAILED(folder->EnumObjects(nullptr, enumFlags, enumList.put()));
+        const auto tEnumObjects = std::chrono::steady_clock::now();
+
+        // 逐项各步骤累计耗时（毫秒）与最慢项，用于首屏卡顿定位
+        double msIsFolder = 0, msName = 0, msExtra = 0, msDrive = 0;
+        double msSlowest = 0;
+        std::wstring slowestName;
 
         // 枚举器也可能为空（目录打不开 / 权限被拒），先判空再 Next，避免空指针崩
         if (enumList == nullptr)
@@ -900,9 +911,29 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
 
             // Shell 那边的「能不能进去」：普通文件夹为真，zip / rar / 7z / cab
             // 这些压缩包也为真（它带「压缩存档」处理器，双击能进去看内容）
+            auto tStep0 = std::chrono::steady_clock::now();
             entry.canEnter = IsFolder(folder.get(), childPidl);
+            msIsFolder += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tStep0).count();
+
+            auto tStep1 = std::chrono::steady_clock::now();
             entry.name     = GetDisplayName(folder.get(), childPidl);
+            msName += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tStep1).count();
+
+            auto tStep2 = std::chrono::steady_clock::now();
             FillExtraInfo(folder.get(), childPidl, entry);
+            msExtra += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tStep2).count();
+
+            // 记录单项最慢的条目（首屏卡顿时看是哪一项拖住了整批）
+            const double itemMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tStep0).count();
+            if (itemMs > msSlowest)
+            {
+                msSlowest = itemMs;
+                slowestName = entry.name;
+            }
 
             // ----------------------------------------------------------
             // 校正「显示语义」：Shell 说是容器，但磁盘上其实是文件
@@ -1076,7 +1107,10 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
             // 是盘符的话，顺手把「驱动器类型 + 容量」查出来（平铺视图要用）
             if (entry.isFolder)
             {
+                auto tDrive = std::chrono::steady_clock::now();
                 FillDriveInfo(entry);
+                msDrive += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - tDrive).count();
             }
 
             if (entry.isFolder)
@@ -1088,6 +1122,23 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 ++result.fileCount;
             }
             result.entries.push_back(std::move(entry));
+        }
+
+        // 2.4 排查：汇总本次枚举各步骤耗时，定位首屏卡顿落在哪一步
+        {
+            const auto tDone = std::chrono::steady_clock::now();
+            const double msBound  = std::chrono::duration<double, std::milli>(tBound - tEnumEnter).count();
+            const double msEnum   = std::chrono::duration<double, std::milli>(tEnumObjects - tBound).count();
+            const double msItems  = std::chrono::duration<double, std::milli>(tDone - tEnumObjects).count();
+            Logger::Info(L"[枚举分段] 路径=" + path +
+                L" 绑定文件夹=" + std::to_wstring(msBound) + L"ms" +
+                L" 枚举器=" + std::to_wstring(msEnum) + L"ms" +
+                L" 逐项合计=" + std::to_wstring(msItems) + L"ms" +
+                L"（IsFolder=" + std::to_wstring(msIsFolder) +
+                L" 名字=" + std::to_wstring(msName) +
+                L" 额外信息=" + std::to_wstring(msExtra) +
+                L" 容量=" + std::to_wstring(msDrive) + L"）" +
+                L" 最慢项=" + slowestName + L" " + std::to_wstring(msSlowest) + L"ms");
         }
 
         result.hr = S_OK;
