@@ -440,9 +440,13 @@ void FillDriveInfo(shell::ShellEntry& entry)
 
     entry.driveType = static_cast<int>(::GetDriveTypeW(rootPath.c_str()));
 
-    // 无效的根目录：查容量没意义，跳过
-    // （网络盘照查——系统自带的此电脑就显示网络盘的容量和占用条）
-    if (entry.driveType == DRIVE_NO_ROOT_DIR)
+    // 无效的根目录：查容量没意义，跳过。
+    // 网络盘（DRIVE_REMOTE）、光驱（DRIVE_CDROM）也不查容量：掉线 / 不可达时
+    // GetDiskFreeSpaceExW 会同步阻塞到超时（实测约 20 秒），首屏被它拖住。
+    // 这里只记盘符和驱动器类型，容量留空；本地固定 / 可移动盘照常查。
+    if (entry.driveType == DRIVE_NO_ROOT_DIR ||
+        entry.driveType == DRIVE_REMOTE ||
+        entry.driveType == DRIVE_CDROM)
     {
         return;
     }
