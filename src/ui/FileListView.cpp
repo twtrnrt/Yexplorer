@@ -747,6 +747,10 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry) const
     // 图标尺寸跟着视图走：大图标/平铺要 48px 那套索引，其余用 16px 那套
     const auto iconSize = CurrentIconSize();
     int        iconIndex = 0;
+    // 2.4 新增的 96/128/256 大档：系统没有对应现成列表，普通图标要交后台按尺寸提取
+    const bool isExtra = (iconSize == shell::IconCache::IconSize::Extra96 ||
+                          iconSize == shell::IconCache::IconSize::Extra128 ||
+                          iconSize == shell::IconCache::IconSize::Extra256);
 
     // 缩略图分流：开关开、非文件夹、无 PIDL、位图格式 → 先走缩略图管线。
     //   >=0  缓存/后台已取到，直接用；
@@ -778,7 +782,28 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry) const
     // 按 PIDL 没拿到（或本来就没有 PIDL）才走下面的兜底逻辑
     if (iconIndex <= 0)
     {
-        if (entry.isFolder)
+        // 大档（96/128/256）：有真实路径的项统一交后台工厂接口按尺寸取，
+        // 文件夹 / 盘符 / 普通文件 / exe / lnk 走同一套；不从 48 拉大。
+        //   >=0  命中缓存或后台已取到；
+        //   -1   排队中，先用占位顶住，后台取到后重画这一行；
+        //    0   后台也取不到，落下面的旧兜底（按扩展名 / 文件夹统一图标）。
+        if (isExtra && entry.pidl.empty() && !entry.fullPath.empty() &&
+            entry.fullPath.compare(0, 2, L"::") != 0)
+        {
+            const int asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
+                                                                  entry.modified, iconSize);
+            if (asyncIndex < 0)
+            {
+                return m_iconCache->PlaceholderIndex(iconSize);
+            }
+
+            iconIndex = asyncIndex;
+            if (iconIndex <= 0)
+            {
+                iconIndex = m_iconCache->GetIconIndex(entry.name, entry.isFolder, iconSize);
+            }
+        }
+        else if (entry.isFolder)
         {
             // 驱动器 / 虚拟文件夹（此电脑里的各个盘、网络位置等）：
             // 按路径问系统，才能显示硬盘、光驱、网络盘各自的图标；普通文件夹走统一图标

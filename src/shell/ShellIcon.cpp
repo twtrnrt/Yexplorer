@@ -320,10 +320,16 @@ IconCache::~IconCache()
                      L" ms（平均 " + std::to_wstring(averageMs) + L" ms/次）");
     }
 
-    // m_systemImageList / m_mediumSystemImageList / m_largeSystemImageList 由 wil::com_ptr 自动释放
+    // m_systemImageList / m_mediumSystemImageList / m_largeSystemImageList /
+    // m_jumboSystemImageList 由 wil::com_ptr 自动释放
     m_hImageList       = nullptr;
     m_hMediumImageList = nullptr;
     m_hLargeImageList  = nullptr;
+
+    // 96 / 128 自建列表是我们自己创建的，需要显式销毁
+    if (m_hList96   != nullptr) { ::ImageList_Destroy(m_hList96);   m_hList96   = nullptr; }
+    if (m_hList128 != nullptr) { ::ImageList_Destroy(m_hList128); m_hList128 = nullptr; }
+    m_hJumboList = nullptr;
 
     // 快捷方式箭头是我们自己从系统列表 GetIcon 取出来的，需要自己销毁
     if (m_arrowSmall  != nullptr) { ::DestroyIcon(m_arrowSmall);  m_arrowSmall  = nullptr; }
@@ -363,6 +369,18 @@ bool IconCache::Initialize()
         m_hLargeImageList = reinterpret_cast<HIMAGELIST>(m_largeSystemImageList.get());
     }
 
+    // 256px 档：系统现成 Jumbo 列表（SHIL_JUMBO）。拿不到就退回 48 大列表兜底。
+    if (SUCCEEDED(::SHGetImageList(SHIL_JUMBO, IID_PPV_ARGS(m_jumboSystemImageList.put())))
+        && m_jumboSystemImageList != nullptr)
+    {
+        m_hJumboList = reinterpret_cast<HIMAGELIST>(m_jumboSystemImageList.get());
+    }
+
+    // 96 / 128px 档：系统没有现成列表，自建对应边长的 32 位列表。
+    // 后台提取的大图标的像素转成 HICON 后追加进这里，槽位尺寸随档位走，不会被压回 48。
+    m_hList96  = ::ImageList_Create(96,  96,  ILC_COLOR32 | ILC_MASK, 32, 16);
+    m_hList128 = ::ImageList_Create(128, 128, ILC_COLOR32 | ILC_MASK, 32, 16);
+
     // 文件夹图标只查一次，之后所有文件夹共用
     m_folderIconIndex      = QueryFolderIconIndex(false);
     m_largeFolderIconIndex = QueryFolderIconIndex(true);
@@ -379,6 +397,22 @@ bool IconCache::Initialize()
         {
             m_placeholderLarge = ::ImageList_ReplaceIcon(m_hLargeImageList, -1, largePlaceholder);
             ::DestroyIcon(largePlaceholder);
+        }
+    }
+    if (m_hList96 != nullptr)
+    {
+        if (HICON p = CreateTransparentIcon(96))
+        {
+            m_placeholder96 = ::ImageList_ReplaceIcon(m_hList96, -1, p);
+            ::DestroyIcon(p);
+        }
+    }
+    if (m_hList128 != nullptr)
+    {
+        if (HICON p = CreateTransparentIcon(128))
+        {
+            m_placeholder128 = ::ImageList_ReplaceIcon(m_hList128, -1, p);
+            ::DestroyIcon(p);
         }
     }
 
@@ -716,16 +750,16 @@ std::wstring IconCache::BuildThumbKey(const std::wstring& path, IconSize size,
 
 HIMAGELIST IconCache::TargetImageList(IconSize size) const
 {
-    if (size == IconSize::Large || size == IconSize::Extra96 ||
-        size == IconSize::Extra128 || size == IconSize::Extra256)
+    switch (size)
     {
-        return m_hLargeImageList;
+    case IconSize::Extra96:   return m_hList96;
+    case IconSize::Extra128:  return m_hList128;
+    case IconSize::Extra256:  return m_hJumboList != nullptr ? m_hJumboList : m_hLargeImageList;
+    case IconSize::Medium:    return m_hMediumImageList;
+    case IconSize::Large:     return m_hLargeImageList;
+    case IconSize::Small:
+    default:                  return m_hImageList;
     }
-    if (size == IconSize::Medium)
-    {
-        return m_hMediumImageList;
-    }
-    return m_hImageList;
 }
 
 int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)
@@ -837,18 +871,14 @@ void IconCache::SaveIconToDisk(const std::wstring& key, HICON icon)
 int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fileSize,
                                  FILETIME modified, IconSize size)
 {
-    if (!m_initialized || path.empty() || size == IconSize::Medium ||
-        size == IconSize::Extra96 || size == IconSize::Extra128 ||
-        size == IconSize::Extra256)
+    if (!m_initialized || path.empty() || size == IconSize::Medium)
     {
         return -1;
     }
 
-    // 没有大小/修改时间（虚拟项、驱动器），或者不是真实文件系统路径：不走这条路
-    if (modified.dwLowDateTime == 0 && modified.dwHighDateTime == 0)
-    {
-        return -1;
-    }
+    // 不是真实文件系统路径（控制面板那类虚拟项）：不走这条路，交回按 PIDL 取。
+    // 注意：文件夹/盘符常常拿不到修改时间，这里不要求 modified 非零；
+    // 无时间时缓存 key 的时间戳记 0，代价是文件替换后不会自动失效（文件夹图标可接受）。
     if (path.compare(0, 2, L"::") == 0 || path.compare(0, 6, L"shell:") == 0)
     {
         return -1;
@@ -981,9 +1011,16 @@ int IconCache::GetThumbnailIndexAsync(const std::wstring& path, unsigned long lo
 
 int IconCache::PlaceholderIndex(IconSize size) const
 {
-    const bool large = (size == IconSize::Large || size == IconSize::Extra96 ||
-                        size == IconSize::Extra128 || size == IconSize::Extra256);
-    return large ? m_placeholderLarge : m_placeholderSmall;
+    switch (size)
+    {
+    case IconSize::Extra96:   return m_placeholder96;
+    case IconSize::Extra128:  return m_placeholder128;
+    case IconSize::Extra256:  return 0;   // Jumbo 为系统共享列表，不往里塞占位，取不到用默认槽
+    case IconSize::Large:      return m_placeholderLarge;
+    case IconSize::Medium:     return m_placeholderLarge;
+    case IconSize::Small:
+    default:                   return m_placeholderSmall;
+    }
 }
 
 void IconCache::EnsureWorkerStarted()
@@ -1020,8 +1057,15 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
         return false;
     }
 
-    const bool large = (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
-                        task.size == IconSize::Extra128 || task.size == IconSize::Extra256);
+    // 96 / 128 / 256 大档：系统没有现成大图标列表，走图像工厂按请求边长取普通图标，
+    // 不从 48 拉大（避免发糊）。
+    if (task.size == IconSize::Extra96 || task.size == IconSize::Extra128 ||
+        task.size == IconSize::Extra256)
+    {
+        return ExtractTaskImage(task, false, pixels, width, height);
+    }
+
+    const bool large = (task.size == IconSize::Large);
     const DWORD sizeFlag = large ? SHGFI_LARGEICON : SHGFI_SMALLICON;
 
     SHFILEINFOW fileInfo = {};
@@ -1033,7 +1077,7 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
     }
 
     // 用后台线程自己那份系统图像列表取图标（COM 对象不能跨线程用）
-    IImageList* list = (task.size == IconSize::Large) ? m_workerLargeList : m_workerSmallList;
+    IImageList* list = large ? m_workerLargeList : m_workerSmallList;
     if (list == nullptr)
     {
         return false;
@@ -1051,11 +1095,13 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
 }
 
 // ----------------------------------------------------------------------------
-// 后台线程：取缩略图位图（IShellItemImageFactory），转成 side×side 的 32 位 BGRA 像素。
+// 后台线程：经 IShellItemImageFactory 取图，转成 side×side 的 32 位 BGRA 像素。
+//   thumbnail=true  取内容缩略图（THUMBNAILONLY）；
+//   thumbnail=false 取普通文件/程序图标（ICONONLY）。
 // 接口按请求边长返回保留宽高比的位图；这里再等比贴进方形透明画布居中。
 // ----------------------------------------------------------------------------
-bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
-                                     int& width, int& height)
+bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
+                                 std::vector<BYTE>& pixels, int& width, int& height)
 {
     if (task.path.empty())
     {
@@ -1079,8 +1125,11 @@ bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pi
     const int side = SideOf(task.size);
     SIZE request = { side, side };
     HBITMAP hbmp = nullptr;
-    // THUMBNAILONLY：只要内容缩略图，不给回文件图标；RESIZETOFIT：保持宽高比缩进修方形框
-    hr = factory->GetImage(request, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &hbmp);
+    // THUMBNAILONLY：只要内容缩略图；ICONONLY：只要文件图标；RESIZETOFIT：保持宽高比缩进修方形框
+    const DWORD flags = thumbnail
+        ? (SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT)
+        : (SIIGBF_ICONONLY | SIIGBF_RESIZETOFIT);
+    hr = factory->GetImage(request, flags, &hbmp);
     if (FAILED(hr) || hbmp == nullptr)
     {
         return false;
@@ -1151,6 +1200,12 @@ bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pi
     height = side;
     pixels = std::move(canvasPixels);
     return true;
+}
+
+bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
+                                     int& width, int& height)
+{
+    return ExtractTaskImage(task, true, pixels, width, height);
 }
 
 void IconCache::WorkerMain()
@@ -1429,7 +1484,7 @@ int IconCache::GetDimmedIconIndex(int originalIndex, IconSize size)
     const bool large = (size != IconSize::Small);
 
     // 大图标列表没拿到时，不能往空句柄里加图标，直接原样返回
-    HIMAGELIST     targetList  = large ? m_hLargeImageList : m_hImageList;
+    HIMAGELIST     targetList  = TargetImageList(size);
     IImageList*    sourceList  = large ? m_largeSystemImageList.get() : m_systemImageList.get();
     auto&          dimmedCache = large ? m_largeDimmedIconCache : m_dimmedIconCache;
 
@@ -1638,7 +1693,7 @@ int IconCache::GetCompositeIconIndex(int baseIndex, HICON overlay, IconSize size
 
     const bool large = (size != IconSize::Small);
 
-    HIMAGELIST targetList = large ? m_hLargeImageList : m_hImageList;
+    HIMAGELIST targetList = TargetImageList(size);
     auto&      compCache  = large ? m_largeOverlayCompositeCache : m_overlayCompositeCache;
 
     if (!m_initialized || targetList == nullptr)
