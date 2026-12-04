@@ -455,18 +455,18 @@ void FileListView::SetViewMode(ViewMode mode)
     }
     else if (mode == ViewMode::Icon96)
     {
-        // 96px 档：图标 96 + 下方两行名字；格子宽 130、高 130（首版常量，实测再调）
-        ListView_SetIconSpacing(m_hWnd, 130, 130);
+        // 96px 档：图标 96 + 下方两行名字；格子宽 130、高 146（行距 +16，行间更透气）
+        ListView_SetIconSpacing(m_hWnd, 130, 146);
     }
     else if (mode == ViewMode::Icon128)
     {
-        // 128px 档：格子宽 160、高 160
-        ListView_SetIconSpacing(m_hWnd, 160, 160);
+        // 128px 档：格子宽 160、高 176（行距 +16）
+        ListView_SetIconSpacing(m_hWnd, 160, 176);
     }
     else if (mode == ViewMode::Icon256)
     {
-        // 256px 档：格子宽 300、高 280（图标 256 + 下方名字）
-        ListView_SetIconSpacing(m_hWnd, 300, 280);
+        // 256px 档：格子宽 300、高 296（图标 256 + 下方名字，行距 +16）
+        ListView_SetIconSpacing(m_hWnd, 300, 296);
     }
     else if (mode == ViewMode::Tiles)
     {
