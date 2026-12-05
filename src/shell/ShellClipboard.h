@@ -47,7 +47,11 @@ bool WriteText(const std::wstring& text, HWND owner);
 // 从系统剪贴板读出一批文件路径
 // 剪贴板里不是文件（比如是一段文字）就返回 false
 // isCut：读到的"首选效果"是不是移动
-bool ReadFiles(std::vector<std::wstring>& paths, bool& isCut, HWND owner);
+// pidls：出参，剪贴板带 Shell IDList Array 时回填每项的绝对 PIDL 字节；
+//        普通路径粘贴时为空。有 PIDL 就优先按 PIDL 落地（回收站等虚拟项用）。
+bool ReadFiles(std::vector<std::wstring>& paths,
+               std::vector<std::vector<unsigned char>>& pidls,
+               bool& isCut, HWND owner);
 
 // 剪贴板里现在有没有文件（右键菜单判断"粘贴"要不要变灰用）
 // 有真实路径（CF_HDROP）算有；只有"虚拟文件"也算有

@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <cstring>
 #include <chrono>
 
 #include "core/Logger.h"   // 删除 / 撤销分段计时诊断日志
@@ -332,6 +333,59 @@ HRESULT CreateItemArray(const std::vector<std::wstring>& paths, IShellItemArray*
 }
 
 // ----------------------------------------------------------------------------
+// 把一批绝对 PIDL 字节转成 IShellItemArray（回收站等虚拟项内部粘贴用）
+// ----------------------------------------------------------------------------
+HRESULT CreateItemArrayFromPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                                 IShellItemArray** result)
+{
+    *result = nullptr;
+
+    if (pidlBytes.empty())
+    {
+        return E_INVALIDARG;
+    }
+
+    std::vector<PIDLIST_ABSOLUTE> owned;
+    std::vector<LPCITEMIDLIST>     refs;
+    owned.reserve(pidlBytes.size());
+    refs.reserve(pidlBytes.size());
+
+    HRESULT hr = S_OK;
+
+    for (const auto& bytes : pidlBytes)
+    {
+        if (bytes.size() < sizeof(USHORT) * 2)
+        {
+            hr = E_INVALIDARG;
+            break;
+        }
+
+        PIDLIST_ABSOLUTE abs = static_cast<PIDLIST_ABSOLUTE>(::CoTaskMemAlloc(bytes.size()));
+        if (abs == nullptr)
+        {
+            hr = E_OUTOFMEMORY;
+            break;
+        }
+        std::memcpy(abs, bytes.data(), bytes.size());
+        owned.push_back(abs);
+        refs.push_back(abs);
+    }
+
+    if (SUCCEEDED(hr))
+    {
+        hr = ::SHCreateShellItemArrayFromIDLists(
+            static_cast<UINT>(refs.size()), refs.data(), result);
+    }
+
+    for (PIDLIST_ABSOLUTE pidl : owned)
+    {
+        ::CoTaskMemFree(pidl);
+    }
+
+    return hr;
+}
+
+// ----------------------------------------------------------------------------
 // 创建 IFileOperation 实例，设置标志和父窗口
 //
 // 【为什么要 SetOwnerWindow】
@@ -475,6 +529,83 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
     wil::com_ptr<IShellItem> target;
     hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
                                        IID_PPV_ARGS(target.put()));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = operation->MoveItems(items.get(), target.get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    return operation->PerformOperations();
+}
+
+// ============================================================================
+// 按 PIDL 复制（回收站等虚拟项内部粘贴）
+// ============================================================================
+HRESULT CopyItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                         const std::wstring& targetDirectory,
+                         HWND owner,
+                         std::vector<std::wstring>* /*outCopiedPaths*/)
+{
+    wil::com_ptr<IFileOperation> operation;
+    HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    wil::com_ptr<IShellItem> target;
+    hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
+                                       IID_PPV_ARGS(target.put()));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    wil::com_ptr<IShellItemArray> items;
+    hr = CreateItemArrayFromPidls(pidlBytes, items.put());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = operation->CopyItems(items.get(), target.get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    return operation->PerformOperations();
+}
+
+// ============================================================================
+// 按 PIDL 移动（回收站等虚拟项内部剪切粘贴）
+// ============================================================================
+HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                         const std::wstring& targetDirectory,
+                         HWND owner)
+{
+    wil::com_ptr<IFileOperation> operation;
+    HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    wil::com_ptr<IShellItem> target;
+    hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
+                                       IID_PPV_ARGS(target.put()));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    wil::com_ptr<IShellItemArray> items;
+    hr = CreateItemArrayFromPidls(pidlBytes, items.put());
     if (FAILED(hr))
     {
         return hr;

@@ -4799,10 +4799,11 @@ void MainWindow::DoPaste()
 
     // 每次都从系统剪贴板读，而不是用程序自己记的：
     // 这样从资源管理器、桌面复制过来的东西也能粘进来
-    std::vector<std::wstring> paths;
-    bool                      isCut = false;
+    std::vector<std::wstring>       paths;
+    std::vector<std::vector<unsigned char>> pidls;
+    bool                            isCut = false;
 
-    if (!shellclip::ReadFiles(paths, isCut, m_hWnd))
+    if (!shellclip::ReadFiles(paths, pidls, isCut, m_hWnd))
     {
         // 真实路径一条都没读到：可能是远程桌面（3389）里复制过来的那种"虚拟文件"
         // —— 文件还在远程电脑上，剪贴板里只有一份清单（名字/大小/属性）
@@ -4822,11 +4823,17 @@ void MainWindow::DoPaste()
         return;
     }
 
+    // 带 PIDL（回收站等虚拟命名空间）：按 ID 列表走 Shell 复制/移动，落地用原名；
+    // 只有路径：维持现有路径通道。
+    const bool fromPidl = !pidls.empty();
+
     HWND owner = m_hWnd;
 
     auto job = std::make_shared<FileOperationJob>();
     job->kind                   = isCut ? FileOperationKind::Move : FileOperationKind::Copy;
-    job->sourcePaths            = paths;
+    // PIDL 通道源没有文件系统路径，sourcePaths 留空：按现有口径不进撤销栈，
+    // 不出一条撤不回来的假撤销菜单。
+    job->sourcePaths            = fromPidl ? std::vector<std::wstring>{} : paths;
     job->targetDirectory        = targetDirectory;
     // 剪切的话，等操作真的成功了再清空剪贴板（失败还能重试）
     job->clearClipboardWhenDone = isCut;
@@ -4836,11 +4843,19 @@ void MainWindow::DoPaste()
     auto copyResults = std::make_shared<std::vector<std::wstring>>();
     job->copyResults = isCut ? nullptr : copyResults;
 
-    Logger::Info(L"开始粘贴 " + std::to_wstring(paths.size()) + L" 项到 " + targetDirectory +
+    const size_t pasteCount = fromPidl ? pidls.size() : paths.size();
+    Logger::Info(L"开始粘贴 " + std::to_wstring(pasteCount) + L" 项到 " + targetDirectory +
                  (isCut ? L"（移动）" : L"（复制）"));
 
-    StartFileOperation(job, [paths, targetDirectory, owner, isCut, copyResults]() -> HRESULT
+    StartFileOperation(job, [paths, pidls, targetDirectory, owner, isCut, copyResults, fromPidl]() -> HRESULT
     {
+        if (fromPidl)
+        {
+            return isCut
+                   ? shellops::MoveItemsByPidls(pidls, targetDirectory, owner)
+                   : shellops::CopyItemsByPidls(pidls, targetDirectory, owner, copyResults.get());
+        }
+
         return isCut
                ? shellops::MoveItems(paths, targetDirectory, owner)
                : shellops::CopyItems(paths, targetDirectory, owner, copyResults.get());

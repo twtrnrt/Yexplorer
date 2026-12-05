@@ -99,7 +99,7 @@ unsigned SceneBitFor(MenuScene scene)
 
 const wchar_t* const kBackgroundDefault[] =
 {
-    L"view", L"sort", L"group", L"refresh", L"sep",
+    L"view", L"sort", L"group", L"refresh", L"emptyBin", L"sep",
     L"paste", L"sep",
     L"undo", L"redo", L"sep",
     L"newFolder", L"new", L"sep",
@@ -110,7 +110,7 @@ const wchar_t* const kBackgroundDefault[] =
 
 const wchar_t* const kFileDefault[] =
 {
-    L"open", L"openInNewWindow", L"openWith", L"sep",
+    L"restore", L"open", L"openInNewWindow", L"openWith", L"sep",
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
@@ -121,7 +121,7 @@ const wchar_t* const kFileDefault[] =
 
 const wchar_t* const kFolderDefault[] =
 {
-    L"open", L"openInNewWindow", L"sep",
+    L"restore", L"open", L"openInNewWindow", L"sep",
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
@@ -133,7 +133,7 @@ const wchar_t* const kFolderDefault[] =
 
 const wchar_t* const kMultipleDefault[] =
 {
-    L"open", L"sep",
+    L"restore", L"open", L"sep",
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
@@ -252,6 +252,9 @@ const std::vector<MenuItemInfo>& MenuItemCatalog()
         { L"delete",           L"删除",             SceneBitFile | SceneBitFolder | SceneBitMultiple },
         { L"rename",           L"重命名",           SceneBitFile | SceneBitFolder },
         { L"batchRename",      L"批量重命名",       SceneBitMultiple },
+
+        { L"restore",          L"还原",             SceneBitFile | SceneBitFolder | SceneBitMultiple },
+        { L"emptyBin",         L"清空回收站",       SceneBitBackground },
 
         { L"undo",             L"撤销",             SceneBitAll },
         { L"redo",             L"恢复",             SceneBitAll },

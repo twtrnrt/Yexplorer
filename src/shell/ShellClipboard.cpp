@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>      // std::memcpy
 #include <stdio.h>      // swprintf_s（把 HRESULT 写成十六进制）
 
 namespace shellclip
@@ -256,15 +257,17 @@ bool WriteFilesByPidl(const std::vector<std::vector<unsigned char>>& pidlBytes,
 // ============================================================================
 // 读剪贴板
 // ============================================================================
-bool ReadFiles(std::vector<std::wstring>& paths, bool& isCut, HWND owner)
+bool ReadFiles(std::vector<std::wstring>& paths,
+               std::vector<std::vector<unsigned char>>& pidls,
+               bool& isCut, HWND owner)
 {
     paths.clear();
+    pidls.clear();
     isCut = false;
 
-    if (!::IsClipboardFormatAvailable(CF_HDROP))
-    {
-        return false;
-    }
+    // 先看有没有 Shell IDList Array（回收站等虚拟命名空间复制出来的是这份）。
+    // 老 CF_HDROP 对这类项给的是 $R 内部编号名，不能用来落地。
+    const UINT shellIdFormat = ::RegisterClipboardFormatW(L"Shell IDList Array");
 
     if (!OpenClipboardWithRetry(owner))
     {
@@ -274,33 +277,86 @@ bool ReadFiles(std::vector<std::wstring>& paths, bool& isCut, HWND owner)
     bool ok = false;
 
     // ------------------------------------------------------------
-    // 1) 文件路径列表
+    // 0) Shell IDList Array（CIDA 布局）
+    //    头：UINT cidl；后面 cidl+1 个偏移（aoffset[0] 是父文件夹绝对 PIDL，
+    //    aoffset[1..cidl] 是各项相对父目录的 PIDL）。这里把父 + 子拼成绝对 PIDL。
+    // ------------------------------------------------------------
+    if (shellIdFormat != 0)
+    {
+        HGLOBAL hIdList = static_cast<HGLOBAL>(::GetClipboardData(shellIdFormat));
+        if (hIdList != nullptr)
+        {
+            BYTE* base = static_cast<BYTE*>(::GlobalLock(hIdList));
+            if (base != nullptr)
+            {
+                const UINT cidl = *reinterpret_cast<const UINT*>(base);
+                const UINT* aoffset = reinterpret_cast<const UINT*>(base + sizeof(UINT));
+
+                if (cidl > 0 && aoffset[0] != 0)
+                {
+                    PCIDLIST_ABSOLUTE parent =
+                        reinterpret_cast<PCIDLIST_ABSOLUTE>(base + aoffset[0]);
+
+                    for (UINT i = 1; i <= cidl; ++i)
+                    {
+                        if (aoffset[i] == 0)
+                        {
+                            continue;
+                        }
+                        PCIDLIST_RELATIVE child =
+                            reinterpret_cast<PCIDLIST_RELATIVE>(base + aoffset[i]);
+
+                        PIDLIST_ABSOLUTE absolute = ::ILCombine(parent, child);
+                        if (absolute == nullptr)
+                        {
+                            continue;
+                        }
+
+                        const UINT cbSize = ::ILGetSize(absolute);
+                        std::vector<unsigned char> bytes(cbSize);
+                        std::memcpy(bytes.data(), absolute, cbSize);
+                        pidls.push_back(std::move(bytes));
+
+                        ::ILFree(absolute);
+                    }
+                }
+                ::GlobalUnlock(hIdList);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------
+    // 1) 文件路径列表（CF_HDROP）
     //    注意：GetClipboardData 给的内存只有到 CloseClipboard 之前有效，
     //    所以所有字符串必须在关闭剪贴板之前复制出来。
     // ------------------------------------------------------------
-    HDROP drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP));
-    if (drop != nullptr)
+    if (::IsClipboardFormatAvailable(CF_HDROP))
     {
-        UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-
-        for (UINT i = 0; i < count; ++i)
+        HDROP drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP));
+        if (drop != nullptr)
         {
-            UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
-            if (length == 0)
-            {
-                continue;
-            }
+            UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
 
-            std::wstring path(static_cast<size_t>(length) + 1, L'\0');
-            if (::DragQueryFileW(drop, i, path.data(), length + 1) > 0)
+            for (UINT i = 0; i < count; ++i)
             {
-                path.resize(length);
-                paths.push_back(path);
+                UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
+                if (length == 0)
+                {
+                    continue;
+                }
+
+                std::wstring path(static_cast<size_t>(length) + 1, L'\0');
+                if (::DragQueryFileW(drop, i, path.data(), length + 1) > 0)
+                {
+                    path.resize(length);
+                    paths.push_back(path);
+                }
             }
         }
-
-        ok = !paths.empty();
     }
+
+    // 有路径清单、或有 ID 列表，都算读到了可粘贴的文件
+    ok = !paths.empty() || !pidls.empty();
 
     // ------------------------------------------------------------
     // 2) 首选效果：是复制还是剪切

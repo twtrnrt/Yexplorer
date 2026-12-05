@@ -61,6 +61,23 @@ bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths);
 HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner);
 
 // ----------------------------------------------------------------------------
+// 按「绝对 PIDL」复制 / 移动到目标目录（回收站等虚拟命名空间内部粘贴专用）
+//
+// 这类项磁盘路径是 $R 内部编号名，按路径复制会错名；直接用枚举时记下的
+// 绝对 PIDL 造 IShellItemArray，交 IFileOperation 处理，由 Shell 按原名落地。
+//
+// pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
+// ----------------------------------------------------------------------------
+HRESULT CopyItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                         const std::wstring& targetDirectory,
+                         HWND owner,
+                         std::vector<std::wstring>* outCopiedPaths = nullptr);
+
+HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                         const std::wstring& targetDirectory,
+                         HWND owner);
+
+// ----------------------------------------------------------------------------
 // 按「绝对 PIDL」删除（压缩包容器内部的项专用）
 //
 // 为什么必须单独做一条通道：容器里的项（C:\a.zip\inner.txt）磁盘上不存在，
