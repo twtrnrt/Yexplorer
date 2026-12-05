@@ -936,6 +936,14 @@ private:
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;
 
+    // Shell 命名空间（回收站）变动通知注册句柄：SHChangeNotifyRegister 返回，
+    // 退出时 SHChangeNotifyDeregister 反注册；0 表示未注册。
+    ULONG_PTR                                     m_shellNotifyId = 0;
+
+    // 注册 / 反注册回收站 Shell 变动通知（见 MainWnd.cpp 实现）
+    void RegisterShellNotify();
+    void UnregisterShellNotify();
+
     // ---- 后台文件作业状态（复制 / 移动 / 删除可并发）----
     //
     // 每个作业一个独立上下文（FileOperationJob），不再共用全局成员，

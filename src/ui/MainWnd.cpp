@@ -149,6 +149,9 @@ static const UINT WM_APP_DRIVE_DONE = WM_APP + 9;
 // 自定义消息：回收站「还原 / 清空」后台动作完成，回界面刷新列表
 static const UINT WM_APP_BIN_ACTION_DONE = WM_APP + 10;
 
+// 自定义消息：SHChangeNotifyRegister 收到 Shell 命名空间（回收站）变动通知
+static const UINT WM_APP_SHELL_NOTIFY = WM_APP + 11;
+
 // 起始路径
 static const wchar_t* kInitialPath = L"C:\\";
 
@@ -588,7 +591,68 @@ bool MainWindow::Create(HINSTANCE hInstance,
         nullptr, nullptr, hInstance,
         this);
 
-    return (m_hWnd != nullptr);
+    if (m_hWnd == nullptr)
+    {
+        return false;
+    }
+
+    // 注册回收站 Shell 变动通知（虚拟命名空间盯不了文件系统目录句柄，走这条）
+    RegisterShellNotify();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 注册回收站的 Shell 变动通知
+//
+// 普通目录靠 ReadDirectoryChangesW 盯文件系统目录；回收站是 Shell 命名空间
+// 虚拟路径，打不开目录句柄，那条路走不通。这里改走 SHChangeNotifyRegister：
+// 绑回收站绝对 PIDL，递归接收条目增删 / 更新通知，收到后复用现有 250ms 防抖重扫。
+// 主线程已 OleInitialize(STA)，注册前提满足；退出窗口在 WM_DESTROY 反注册。
+// ---------------------------------------------------------------------------
+void MainWindow::RegisterShellNotify()
+{
+    // 取回收站绝对 PIDL（CSIDL_BITBUCKET）
+    LPITEMIDLIST binPidl = nullptr;
+    HRESULT hr = ::SHGetSpecialFolderLocation(nullptr, CSIDL_BITBUCKET, &binPidl);
+    if (FAILED(hr) || binPidl == nullptr)
+    {
+        Logger::Warn(L"回收站通知：取回收站 PIDL 失败，不监听外部变动");
+        return;
+    }
+
+    SHChangeNotifyEntry entry = {};
+    entry.pidl       = binPidl;
+    entry.fRecursive = TRUE;   // 递归：回收站里各条目变化都要收到
+
+    // 中断级 + Shell 级通知，事件全收；消息回到本窗口走 WM_APP_SHELL_NOTIFY
+    m_shellNotifyId = static_cast<ULONG_PTR>(::SHChangeNotifyRegister(
+        m_hWnd,
+        SHCNRF_InterruptLevel | SHCNRF_ShellLevel | SHCNRF_RecursiveInterrupt,
+        SHCNE_ALLEVENTS,
+        WM_APP_SHELL_NOTIFY,
+        1,
+        &entry));
+
+    // 注册内部会复制需要的 PIDL，这里释放自己这份
+    ::CoTaskMemFree(binPidl);
+
+    if (m_shellNotifyId == 0)
+    {
+        Logger::Warn(L"回收站通知：SHChangeNotifyRegister 注册失败");
+    }
+    else
+    {
+        Logger::Info(L"回收站通知：已注册 Shell 变动监听");
+    }
+}
+
+void MainWindow::UnregisterShellNotify()
+{
+    if (m_shellNotifyId != 0)
+    {
+        ::SHChangeNotifyDeregister(static_cast<ULONG>(m_shellNotifyId));
+        m_shellNotifyId = 0;
+    }
 }
 
 void MainWindow::Show(int nCmdShow)
@@ -1694,6 +1758,21 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
 
     // --------------------------------------------------------------
+    // 回收站 Shell 命名空间变动通知（SHChangeNotifyRegister 回传）
+    //
+    // 最小验证期：先记事件码；只有当前正停在回收站才排防抖刷新，普通目录不刷。
+    // wParam 是 SHCNE_* 事件号，lParam 带触发项信息（验证阶段先不解析）。
+    // --------------------------------------------------------------
+    case WM_APP_SHELL_NOTIFY:
+        Logger::Info(L"回收站通知：收到 Shell 变动事件码=" +
+                     std::to_wstring(static_cast<long>(wParam)));
+        if (IsRecycleBinPath())
+        {
+            ::SetTimer(m_hWnd, kFolderChangeTimerId, kFolderChangeDelayMs, nullptr);
+        }
+        return 0;
+
+    // --------------------------------------------------------------
     // Shell 窗口自动化对象调过来的导航 / 刷新请求
     //
     // 注意：自动化对象那边只 PostMessage，真正的导航/枚举在这里做，
@@ -1848,6 +1927,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             m_shellWindowHost->Revoke();   // 注销 Shell 窗口，别留失效条目
         }
         UnregisterDropTargets();
+        UnregisterShellNotify();    // 反注册回收站 Shell 变动通知
         m_watcher.Stop();          // 停掉目录监视，否则线程会一直等在那里
         ::KillTimer(m_hWnd, kFolderChangeTimerId);
         m_enumToken.Cancel();
@@ -1919,7 +1999,7 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 {
                     m_recycleBranch = (job->recycleCount >= kRecycleItemThreshold) ? 1 : 0;
                 }
-                Logger::Info(L"去回收站撤销：已打开系统回收站，当前步已消耗");
+                Logger::Info(L"去回收站撤销：已跳转本程序回收站，当前步已消耗");
             }
             else if (SUCCEEDED(hr))
             {
@@ -6558,8 +6638,8 @@ void MainWindow::PerformUndo(bool fromKeyboard)
 
     HWND owner = m_hWnd;
 
-    // 需求八：删除撤销处于跳转分支（A=1）时，不跑自动还原——先打开系统回收站窗口，
-    // 计数放后台慢慢扫、扫完回主线程翻分支；当前步在作业收尾时消耗。
+    // 需求八：删除撤销处于跳转分支（A=1）时，不跑自动还原——导航到本程序自己的
+    // 回收站视图，计数放后台慢慢扫、扫完回主线程翻分支；当前步在作业收尾时消耗。
     // 其余类型 / 自动撤销分支照旧走 ExecuteUndoRecord。
     const bool jumpToBin = (record.kind == UndoKind::Delete) && (m_recycleBranch == 1);
     job->recycleJump = jumpToBin;
@@ -6568,12 +6648,14 @@ void MainWindow::PerformUndo(bool fromKeyboard)
     {
         StartFileOperation(job, [job, owner]() -> HRESULT
         {
-            // 先打开系统资源管理器的回收站窗口，用户立刻能看到；不阻塞在计数上
-            HINSTANCE opened = ::ShellExecuteW(nullptr, L"open", L"explorer.exe",
-                                               L"shell:RecycleBinFolder", nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(opened) <= 32)
+            // 后台线程不能直接碰界面：PostMessage 回主线程，由主线程导航到本程序
+            // 自己的回收站视图（不再另开系统资源管理器回收站窗口）。
+            auto* payload = new std::wstring(L"::{645FF040-5081-101B-9F08-00AA002F954E}");
+            if (!::PostMessageW(owner, ui::kShellWindowNavigateMessage, 0,
+                                reinterpret_cast<LPARAM>(payload)))
             {
-                Logger::Warn(L"打开系统回收站失败：" + std::to_wstring(static_cast<int>(reinterpret_cast<INT_PTR>(opened))));
+                delete payload;
+                Logger::Warn(L"撤销跳转：PostMessage 导航本程序回收站失败");
             }
 
             // 后台纯枚举回收站条目数；失败保持 -1，收尾时保守停留跳转分支
