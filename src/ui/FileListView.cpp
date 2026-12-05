@@ -450,35 +450,53 @@ void FileListView::SetViewMode(ViewMode mode)
     if (mode == ViewMode::LargeIcon)
     {
         // 宽 130：48px 图标下面能放下两行名字（系统大图标视图也是这样换行的）
-        // 高 100：图标 48 + 上下留白 + 两行文字
-        ListView_SetIconSpacing(m_hWnd, 130, 100);
+        // 高 104：图标 48 + 上下留白 + 两行文字（行距整体 +4）
+        ListView_SetIconSpacing(m_hWnd, 130, 104);
     }
     else if (mode == ViewMode::Icon96)
     {
-        // 96px 档：图标 96 + 下方两行名字；格子宽 130、高 146（行距 +16，行间更透气）
-        ListView_SetIconSpacing(m_hWnd, 130, 146);
+        // 96px 档：图标 96 + 下方两行名字；格子宽 130、高 150（行距 +16，行间更透气）
+        ListView_SetIconSpacing(m_hWnd, 130, 150);
     }
     else if (mode == ViewMode::Icon128)
     {
-        // 128px 档：格子宽 160、高 176（行距 +16）
-        ListView_SetIconSpacing(m_hWnd, 160, 176);
+        // 128px 档：格子宽 160、高 180（行距 +16）
+        ListView_SetIconSpacing(m_hWnd, 160, 180);
     }
     else if (mode == ViewMode::Icon256)
     {
-        // 256px 档：格子宽 300、高 296（图标 256 + 下方名字，行距 +16）
-        ListView_SetIconSpacing(m_hWnd, 300, 296);
+        // 256px 档：格子宽 300、高 300（图标 256 + 下方名字，行距 +16）
+        ListView_SetIconSpacing(m_hWnd, 300, 300);
     }
     else if (mode == ViewMode::Tiles)
     {
         // 平铺：每个磁盘是一块固定宽度的小卡片（和系统此电脑一样，一行并排几个），
-        // 卡片高 68。组标题那行由主窗口插入"占位格"把它顶成独占一行。
-        ListView_SetIconSpacing(m_hWnd, 300, 68);
+        // 卡片高 72（行距 +4）。组标题那行由主窗口插入"占位格"把它顶成独占一行。
+        ListView_SetIconSpacing(m_hWnd, 300, 72);
     }
     else if (mode == ViewMode::SmallIcon)
     {
-        // 小图标：每格总宽 340 = 名字 300 + 图标 16/间距 4 + 列间距 20；行距 24。
+        // 小图标：每格总宽 340 = 名字 300 + 图标 16/间距 4 + 列间距 20；行距 28（+4）。
         // 用 LVS_ICON 的固定格子，拉宽窗口时控件会自动多排几列（行优先）。
-        ListView_SetIconSpacing(m_hWnd, kSmallIconColumnWidth, 24);
+        ListView_SetIconSpacing(m_hWnd, kSmallIconColumnWidth, 28);
+    }
+
+    // 详细信息是报表（LVS_REPORT）视图，行距不走 SetIconSpacing，
+    // 行高由控件按字体算；这里单独把行高整体 +4（默认余量约 2，再补 4）。
+    if (mode == ViewMode::Details)
+    {
+        HDC hdc = ::GetDC(m_hWnd);
+        if (hdc != nullptr)
+        {
+            HGDIOBJ oldFont = ::SelectObject(hdc, m_hFont);
+            TEXTMETRICW tm = {};
+            ::GetTextMetricsW(hdc, &tm);
+            ::SelectObject(hdc, oldFont);
+            ::ReleaseDC(m_hWnd, hdc);
+
+            // LVM_SETITEMHEIGHT = LVM_FIRST(0x1000) + 33；当前 commctrl 头未暴露该宏
+            ::SendMessageW(m_hWnd, 0x1021, 0, tm.tmHeight + 6);
+        }
     }
 
     // 触发控件按新样式重排（不改尺寸，只让它重算布局）
@@ -1251,17 +1269,17 @@ void FileListView::LayoutListWidth()
         itemWidth = 100;
     }
 
-    // 行高 24：和小图标视图一致（两边改名框都是 24 高，框正好贴满一行、不压邻居）。
+    // 行高 28：和小图标视图一致（行距整体 +4；改名框 24 高，比行高矮一点，不压邻居）。
     // 宽度没变就别重复设：拖窗口时 Resize 会连续来，重复 SetIconSpacing 会让控件反复重排
     const DWORD currentSpacing = static_cast<DWORD>(
         ::SendMessageW(m_hWnd, LVM_GETITEMSPACING, FALSE, 0));
     if (static_cast<int>(LOWORD(currentSpacing)) == itemWidth &&
-        static_cast<int>(HIWORD(currentSpacing)) == 24)
+        static_cast<int>(HIWORD(currentSpacing)) == 28)
     {
         return;
     }
 
-    ListView_SetIconSpacing(m_hWnd, itemWidth, 24);
+    ListView_SetIconSpacing(m_hWnd, itemWidth, 28);
 }
 
 void FileListView::Resize(int x, int y, int width, int height)
@@ -3175,11 +3193,12 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                     COLORREF oldColor = ::SetTextColor(customDraw->nmcd.hdc, RGB(96, 96, 96));
 
                     rowRect.left += 6;   // 左边留一点缩进，看起来像小标题
+                    rowRect.top  += 5;   // 标题文字靠上画，底部多留一点白，和下面条目拉开
 
                     ::DrawTextW(customDraw->nmcd.hdc,
                                 m_result->entries[index].name.c_str(), -1,
                                 &rowRect,
-                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
                     ::SetTextColor(customDraw->nmcd.hdc, oldColor);
                     ::SetBkMode(customDraw->nmcd.hdc, oldMode);
