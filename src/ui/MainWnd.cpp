@@ -5469,11 +5469,29 @@ void MainWindow::RestoreSelection()
     HWND owner = m_hWnd;
     std::thread([pidls, owner]()
     {
-        const HRESULT hr = shellops::RestoreShellItemPidls(pidls, owner);
-        if (FAILED(hr))
+        // 后台线程自己初始化 COM（STA）：Shell 的 restore 动词必须在 STA 公寓里跑；
+        // 不初始化时确认框能弹出、背后操作却落空（实测还原 0x80004005）。
+        HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+        HRESULT hr = E_FAIL;
+        if (SUCCEEDED(initHr) || initHr == RPC_E_CHANGED_MODE)
         {
-            Logger::Warn(L"回收站还原失败：" + Logger::FormatHresult(hr));
+            hr = shellops::RestoreShellItemPidls(pidls, owner);
+            if (FAILED(hr))
+            {
+                Logger::Warn(L"回收站还原失败：" + Logger::FormatHresult(hr));
+            }
         }
+        else
+        {
+            Logger::Error(L"还原线程 COM 初始化失败：" + Logger::FormatHresult(initHr));
+        }
+
+        if (SUCCEEDED(initHr))
+        {
+            ::CoUninitialize();
+        }
+
         ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE, 0, 0);
     }).detach();
 }
@@ -5489,12 +5507,30 @@ void MainWindow::EmptyRecycleBin()
     HWND owner = m_hWnd;
     std::thread([owner]()
     {
-        // flags=0：保留系统"确实要清空"确认框、进度条与提示音
-        const HRESULT hr = static_cast<HRESULT>(::SHEmptyRecycleBinW(owner, nullptr, 0));
-        if (FAILED(hr))
+        // 后台线程自己初始化 COM（STA）：SHEmptyRecycleBinW 内部走 Shell 组件，
+        // 不初始化时确认框 / 进度框能弹出，但清理操作落空（实测文件一个没删）。
+        HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+        HRESULT hr = E_FAIL;
+        if (SUCCEEDED(initHr) || initHr == RPC_E_CHANGED_MODE)
         {
-            Logger::Warn(L"清空回收站失败：" + Logger::FormatHresult(hr));
+            // flags=0：保留系统"确实要清空"确认框、进度条与提示音
+            hr = static_cast<HRESULT>(::SHEmptyRecycleBinW(owner, nullptr, 0));
+            if (FAILED(hr))
+            {
+                Logger::Warn(L"清空回收站失败：" + Logger::FormatHresult(hr));
+            }
         }
+        else
+        {
+            Logger::Error(L"清空线程 COM 初始化失败：" + Logger::FormatHresult(initHr));
+        }
+
+        if (SUCCEEDED(initHr))
+        {
+            ::CoUninitialize();
+        }
+
         ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE, 0, 0);
     }).detach();
 }
@@ -5569,10 +5605,11 @@ void MainWindow::DoDelete(bool permanent)
 
     StartFileOperation(job, [selected, pidls, owner, inRecycleBin, permanent]() -> HRESULT
     {
-        // 回收站：按 PIDL 走外壳 delete 动词（系统弹"确实要永久删除"确认框）
+        // 回收站：整批 PIDL 交 IFileOperation 一次删除，Shell 对整批只弹一个
+        // 永久删除确认框（不再逐项动词、逐项弹框）
         if (inRecycleBin)
         {
-            return shellops::DeleteShellItemPidls(pidls, owner);
+            return shellops::DeleteItemsByPidls(pidls, owner);
         }
 
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框

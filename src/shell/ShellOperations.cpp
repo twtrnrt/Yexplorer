@@ -781,6 +781,38 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
 }
 
 // ============================================================================
+// 按 PIDL 批量永久删除（回收站多选删除）
+// ============================================================================
+HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                           HWND owner)
+{
+    wil::com_ptr<IFileOperation> operation;
+
+    // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站），
+    // 不带 FOF_NOCONFIRMATION（由 Shell 对整批弹一个永久删除确认框）。
+    HRESULT hr = CreateFileOperation(operation, 0, owner);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    wil::com_ptr<IShellItemArray> items;
+    hr = CreateItemArrayFromPidls(pidlBytes, items.put());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = operation->DeleteItems(items.get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    return operation->PerformOperations();
+}
+
+// ============================================================================
 // 按「绝对 PIDL」删除（压缩包容器里的项）
 //
 // 容器里的项没有真实磁盘路径，路径字符串交给 Shell 解析不出来。

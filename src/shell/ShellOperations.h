@@ -90,6 +90,19 @@ HRESULT DeleteShellItemPidls(const std::vector<std::vector<unsigned char>>& pidl
                              HWND owner);
 
 // ----------------------------------------------------------------------------
+// 按「绝对 PIDL」批量永久删除（回收站多选删除专用）
+//
+// 和 DeleteShellItemPidls 的区别：后者逐项调外壳 delete 动词，每项各自弹一次
+// 确认框；这里把整批 PIDL 造一个 IShellItemArray，交 IFileOperation::DeleteItems
+// 一次提交，由 Shell 对整批只弹一个永久删除确认框（和普通目录 Shift+Delete 同一套）。
+// 不带 FOF_ALLOWUNDO：不进回收站、不可撤销，调用方不要压撤销栈。
+//
+// pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
+// ----------------------------------------------------------------------------
+HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                           HWND owner);
+
+// ----------------------------------------------------------------------------
 // 按「绝对 PIDL」把回收站里的项还原回原位置（回收站右键「还原」专用）
 //
 // 走外壳右键动词 "restore"，由 Shell 自己搬回删除前的原目录；和资源管理器
