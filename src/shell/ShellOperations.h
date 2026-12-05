@@ -72,6 +72,17 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
 HRESULT DeleteShellItemPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
                              HWND owner);
 
+// ----------------------------------------------------------------------------
+// 按「绝对 PIDL」把回收站里的项还原回原位置（回收站右键「还原」专用）
+//
+// 走外壳右键动词 "restore"，由 Shell 自己搬回删除前的原目录；和资源管理器
+// 回收站的「还原」按钮等价。不经过本程序的撤销栈。
+//
+// pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
+// ----------------------------------------------------------------------------
+HRESULT RestoreShellItemPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                               HWND owner);
+
 // 在指定目录里新建一个文件夹，自动避开重名
 // 比如目录里已有「新建文件夹」，就建「新建文件夹 (2)」
 // 成功时 newFolderPath 返回新建出来的完整路径

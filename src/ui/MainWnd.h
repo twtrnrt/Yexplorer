@@ -120,6 +120,10 @@ static const int kCommandGroupDate       = 3323;  // 按修改日期
 static const int kCommandGroupNameInitial= 3324;  // 按名称首字母
 static const int kCommandGroupSize       = 3325;  // 按大小
 
+// 回收站专用：还原选中项 / 清空回收站
+static const int kCommandRestore   = 3326;  // 还原（搬回原位置，不进撤销栈）
+static const int kCommandEmptyBin  = 3327;  // 清空回收站
+
 // 重命名快捷键
 static const int kCommandRename     = 3109;  // F2
 
@@ -288,6 +292,10 @@ private:
     void DoPaste();         // Ctrl+V：复制/移动到家目录（含远程桌面那类虚拟文件）
     // Delete：删到回收站；permanent = true 时永久删除（Shell 会弹"确实要永久删除"确认框）
     void DoDelete(bool permanent = false);
+
+    // 回收站专用：把选中项还原回原位置（走 Shell restore 动词，不进撤销栈）；清空整个回收站
+    void RestoreSelection();
+    void EmptyRecycleBin();
 
     // 按路径从当前枚举结果里取绝对 PIDL（压缩包内部删除等操作用）
     bool SelectedEntryPidls(const std::vector<std::wstring>& paths,

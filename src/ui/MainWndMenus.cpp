@@ -737,6 +737,12 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
 
     specs.push_back(MakeItem(L"refresh", L"刷新(&R)", kCommandRefresh));
 
+    // 回收站空白处：给「清空回收站」（彻底删除、不可撤销，系统自带确认框）
+    if (IsRecycleBinPath())
+    {
+        specs.push_back(MakeItem(L"emptyBin", L"清空回收站(&E)", kCommandEmptyBin));
+    }
+
     const std::wstring currentPath = m_history.Current();
 
     // 压缩包内部（不分格式）不显示「粘贴」：那里根本写不进去
@@ -775,6 +781,12 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
 {
     std::vector<ui::MenuSpec> specs;
 
+    // 回收站选中项：置顶给「还原」（走 Shell restore 动词搬回原位置，不进撤销栈）
+    if (IsRecycleBinPath())
+    {
+        specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
+    }
+
     specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
 
     // 压缩包文件本身和文件夹一样，也能「在新窗口中打开」（Ctrl+双击同理）
@@ -793,7 +805,9 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
                              MF_STRING | (CanCutPath(filePath) ? 0u : MF_GRAYED)));
     specs.push_back(MakeItem(L"copy", L"复制(&C)", kCommandCopy,
                              MF_STRING | (CanCopyPath(filePath) ? 0u : MF_GRAYED)));
-    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
+    // 回收站项的路径是 $R 内部编号名，复制路径没有意义，整条隐藏
+    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
+                             MF_STRING, !IsRecycleBinPath()));
 
     specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
     specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
@@ -817,6 +831,12 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
 {
     std::vector<ui::MenuSpec> specs;
 
+    // 回收站选中项：置顶给「还原」（走 Shell restore 动词搬回原位置，不进撤销栈）
+    if (IsRecycleBinPath())
+    {
+        specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
+    }
+
     specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
     specs.push_back(MakeItem(L"openInNewWindow", L"在新窗口中打开(&N)",
                              kCommandOpenInNewWindow));
@@ -827,7 +847,9 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
                              !m_menuSuppressDeleteCut));
     specs.push_back(MakeItem(L"copy", L"复制(&C)", kCommandCopy,
                              MF_STRING | (CanCopyPath(folderPath) ? 0u : MF_GRAYED)));
-    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
+    // 回收站项的路径是 $R 内部编号名，复制路径没有意义，整条隐藏
+    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
+                             MF_STRING, !IsRecycleBinPath()));
 
     specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
     specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
@@ -855,6 +877,12 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
 {
     std::vector<ui::MenuSpec> specs;
 
+    // 回收站选中项：置顶给「还原」（走 Shell restore 动词搬回原位置，不进撤销栈）
+    if (IsRecycleBinPath())
+    {
+        specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
+    }
+
     specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
 
     // 多选：只要里面有一项不能复制/剪切（驱动器、控制面板等），整条就灰掉
@@ -872,7 +900,9 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
                              MF_STRING | (canCut ? 0u : MF_GRAYED)));
     specs.push_back(MakeItem(L"copy", L"复制(&C)", kCommandCopy,
                              MF_STRING | (canCopy ? 0u : MF_GRAYED)));
-    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath));
+    // 回收站项的路径是 $R 内部编号名，复制路径没有意义，整条隐藏
+    specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
+                             MF_STRING, !IsRecycleBinPath()));
 
     specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
     specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));

@@ -794,6 +794,46 @@ HRESULT DeleteShellItemPidls(const std::vector<std::vector<unsigned char>>& pidl
     return S_OK;
 }
 
+HRESULT RestoreShellItemPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                               HWND owner)
+{
+    if (pidlBytes.empty())
+    {
+        return E_INVALIDARG;
+    }
+
+    HRESULT lastError = S_OK;
+    bool    anyDone   = false;
+
+    for (const std::vector<unsigned char>& bytes : pidlBytes)
+    {
+        if (bytes.size() < sizeof(ITEMIDLIST))
+        {
+            continue;
+        }
+
+        const ITEMIDLIST* pidl = reinterpret_cast<const ITEMIDLIST*>(bytes.data());
+
+        // 回收站项的外壳动词 "restore"：由 Shell 搬回删除前的原目录
+        const HRESULT hr = InvokeShellVerbByPidl(pidl, L"restore", owner);
+        if (SUCCEEDED(hr))
+        {
+            anyDone = true;
+        }
+        else
+        {
+            lastError = hr;
+        }
+    }
+
+    if (!anyDone)
+    {
+        return FAILED(lastError) ? lastError : E_FAIL;
+    }
+
+    return S_OK;
+}
+
 // ============================================================================
 // 新建文件夹（自动避开重名）
 // ============================================================================

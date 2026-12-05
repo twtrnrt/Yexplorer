@@ -38,6 +38,8 @@ namespace shell
 //   preferredEffect：首选效果（0 表示不声明）。
 //                    从压缩包里往外拖时传 DROPEFFECT_COPY —— 源是解出来的临时副本，
 //                    不该被"移动"掉；声明之后接收方（含我们自己的窗口）会按复制处理。
+//   pidlBytes      ：可选，选中项的绝对 PIDL 字节（回收站等虚拟命名空间传它，
+//                    直接按 ID 列表造数据对象，落地用原名；为空则按 paths 反解析）
 //
 // 返回最终效果（DROPEFFECT_MOVE / COPY / NONE 这些宏值，类型是 DWORD）。
 // 注意：这是阻塞调用，拖动过程中不要指望能执行别的代码。
@@ -46,7 +48,15 @@ DWORD DoDragFiles(const std::vector<std::wstring>& paths,
                   HWND                            sourceWindow,
                   POINT                           dragPointClient,
                   DWORD                           allowedEffects,
-                  DWORD                           preferredEffect = 0);
+                  DWORD                           preferredEffect = 0,
+                  const std::vector<std::vector<unsigned char>>* pidlBytes = nullptr);
+
+// ----------------------------------------------------------------------------
+// 按 PIDL 字节造标准壳数据对象（带 Shell IDList Array），供剪贴板复用。
+// 成功时 *outObject 带一次引用，调用方用完 Release。
+// ----------------------------------------------------------------------------
+bool CreateShellDataObjectFromPidlBytes(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                                        IDataObject** outObject);
 
 // ----------------------------------------------------------------------------
 // 拖入：接收别的程序拖过来的文件

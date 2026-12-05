@@ -34,6 +34,12 @@ namespace shellclip
 // isCut：true = 剪切（接收方粘贴完会删源），false = 复制
 bool WriteFiles(const std::vector<std::wstring>& paths, bool isCut, HWND owner);
 
+// 按 PIDL 字节放系统剪贴板（回收站等虚拟命名空间用）：
+// 数据对象带 Shell IDList Array，接收方按 Shell 项原名落地，不会写成 $R 内部编号名。
+// isCut：true = 剪切，false = 复制
+bool WriteFilesByPidl(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                      bool isCut, HWND owner);
+
 // 把一段纯文字放进系统剪贴板（CF_UNICODETEXT）。
 // 现在给右键「复制文件路径」用：多选时几条路径按行拼成一段文字。
 bool WriteText(const std::wstring& text, HWND owner);

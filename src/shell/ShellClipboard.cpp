@@ -5,6 +5,7 @@
 
 #include "ShellClipboard.h"
 #include "core/PathUtil.h"
+#include "shell/ShellDragDrop.h"   // CreateShellDataObjectFromPidlBytes：按 PIDL 造壳对象
 
 #include <ole2.h>       // OleGetClipboard、IDataObject（"虚拟文件"要问剪贴板要内容）
 #include <shlobj.h>     // DROPFILES、DROPEFFECT_*
@@ -192,6 +193,64 @@ bool WriteFiles(const std::vector<std::wstring>& paths, bool isCut, HWND owner)
 
     ::CloseClipboard();
     return true;
+}
+
+// ============================================================================
+// 按 PIDL 字节写剪贴板（回收站等虚拟命名空间）
+//
+// 普通盘项用 WriteFiles 写 CF_HDROP 路径清单即可；回收站项磁盘上是 $R/$I 成对
+// 内部编号名，按路径写出去落地就会变成 $Rxxxxxx。这里改放 Shell 标准数据对象
+// （带 Shell IDList Array），接收方按 Shell 项取显示原名落地。
+// ============================================================================
+bool WriteFilesByPidl(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                      bool isCut, HWND /*owner*/)
+{
+    if (pidlBytes.empty())
+    {
+        return false;
+    }
+
+    IDataObject* object = nullptr;
+    if (!shell::CreateShellDataObjectFromPidlBytes(pidlBytes, &object) || object == nullptr)
+    {
+        return false;
+    }
+
+    // 标准壳对象不带"首选效果"，补一份告诉接收方是复制还是剪切
+    {
+        STGMEDIUM medium = {};
+        medium.tymed   = TYMED_HGLOBAL;
+        medium.hGlobal = ::GlobalAlloc(GHND, sizeof(DWORD));
+
+        if (medium.hGlobal != nullptr)
+        {
+            DWORD* effect = static_cast<DWORD*>(::GlobalLock(medium.hGlobal));
+            if (effect != nullptr)
+            {
+                *effect = isCut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+                ::GlobalUnlock(medium.hGlobal);
+
+                FORMATETC format = {};
+                format.cfFormat  = static_cast<CLIPFORMAT>(
+                    ::RegisterClipboardFormatW(kPreferredDropEffect));
+                format.dwAspect  = DVASPECT_CONTENT;
+                format.lindex    = -1;
+                format.tymed     = TYMED_HGLOBAL;
+
+                object->SetData(&format, &medium, TRUE);
+            }
+            else
+            {
+                ::GlobalFree(medium.hGlobal);
+            }
+        }
+    }
+
+    // OleSetClipboard 内部会 AddRef 这份对象；我们释放自己持有的那一次即可
+    const HRESULT hr = ::OleSetClipboard(object);
+    object->Release();
+
+    return SUCCEEDED(hr);
 }
 
 // ============================================================================

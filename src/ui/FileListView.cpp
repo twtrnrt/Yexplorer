@@ -1893,6 +1893,34 @@ std::vector<std::wstring> FileListView::GetSelectedPaths() const
     return paths;
 }
 
+std::vector<std::vector<unsigned char>> FileListView::GetSelectedPidlBytes() const
+{
+    std::vector<std::vector<unsigned char>> pidlBytes;
+
+    if (m_hWnd == nullptr || m_result == nullptr)
+    {
+        return pidlBytes;
+    }
+
+    int itemCount = static_cast<int>(m_result->entries.size());
+
+    for (int index = 0; index < itemCount; ++index)
+    {
+        const shell::ShellEntry& entry = m_result->entries[index];
+        if (entry.isGroupHeader || entry.isSpacer)
+        {
+            continue;
+        }
+        if ((ListView_GetItemState(m_hWnd, index, LVIS_SELECTED) & LVIS_SELECTED) != 0 &&
+            !entry.pidl.empty())
+        {
+            pidlBytes.push_back(entry.pidl);
+        }
+    }
+
+    return pidlBytes;
+}
+
 size_t FileListView::ItemCount() const
 {
     if (m_result == nullptr)
@@ -2944,6 +2972,8 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
     {
         NMLISTVIEW* dragInfo = reinterpret_cast<NMLISTVIEW*>(lParam);
         std::vector<std::wstring> paths = GetSelectedPaths();
+        // 选中项的 PIDL 字节（回收站等虚拟命名空间才有；普通盘项为空）
+        std::vector<std::vector<unsigned char>> pidls = GetSelectedPidlBytes();
 
         if (!paths.empty())
         {
@@ -2998,8 +3028,10 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                 }
             }
 
+            // 压缩包解出来的是临时副本，PIDL 指向原虚拟项，不能用；只在普通/回收站场景传 PIDL
+            const auto* pidlArg = (!extractedFromContainer && !pidls.empty()) ? &pidls : nullptr;
             DWORD effect = shell::DoDragFiles(dragPaths, m_hWnd, dragInfo->ptAction,
-                                             allowedEffects, preferredEffect);
+                                             allowedEffects, preferredEffect, pidlArg);
 
             // 移动走了：源目录里的东西已经没了，需要主窗口更新列表
             // （压缩包里的项只会复制，源本来就还在，不用刷新）

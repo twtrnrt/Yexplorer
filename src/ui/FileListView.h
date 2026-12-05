@@ -245,6 +245,9 @@ public:
     // 取当前所有选中项的完整路径（复制/剪切/删除要用）
     std::vector<std::wstring> GetSelectedPaths() const;
 
+    // 取当前所有选中项的绝对 PIDL 字节（回收站还原 / 永久删除这类只能按 PIDL 定位的操作用）
+    std::vector<std::vector<unsigned char>> GetSelectedPidlBytes() const;
+
     // 当前列表里一共有多少项
     size_t ItemCount() const;
 

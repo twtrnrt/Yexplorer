@@ -146,6 +146,9 @@ static const UINT WM_APP_OVERLAY_DONE = WM_APP + 8;
 // （列表早就显示了，这条只是"补容量"；数据在 MainWindow::m_driveUpdates / m_drivePath）
 static const UINT WM_APP_DRIVE_DONE = WM_APP + 9;
 
+// 自定义消息：回收站「还原 / 清空」后台动作完成，回界面刷新列表
+static const UINT WM_APP_BIN_ACTION_DONE = WM_APP + 10;
+
 // 起始路径
 static const wchar_t* kInitialPath = L"C:\\";
 
@@ -1664,6 +1667,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                          static_cast<int>(lParam));
         return 0;
 
+    // 回收站还原 / 清空后台动作完成：刷新当前列表（不记撤销）
+    case WM_APP_BIN_ACTION_DONE:
+        RefreshCurrentFolder();
+        return 0;
+
     // --------------------------------------------------------------
     // 选中项变了（延迟到消息队尾再算）
     //
@@ -2452,6 +2460,12 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
     case kCommandDeletePermanent:
         // Shift+Delete、以及 Shift+右键点「删除」：永久删除（Shell 会弹确认框）
         DoDelete(true);
+        return true;
+    case kCommandRestore:
+        RestoreSelection();
+        return true;
+    case kCommandEmptyBin:
+        EmptyRecycleBin();
         return true;
     case kCommandAutoFitColumns:
         // Ctrl+加号：列宽按内容自适应
@@ -4637,8 +4651,21 @@ void MainWindow::DoCopy()
     // 复制：列表里的行保持正常显示（只有剪切才变淡）
     m_fileListView.SetCutPaths({});
 
-    // 写进系统剪贴板：这样在资源管理器、桌面里也能直接粘贴
-    if (!shellclip::WriteFiles(selected, false, m_hWnd))
+    // 写进系统剪贴板：这样在资源管理器、桌面里也能直接粘贴。
+    // 回收站项的磁盘路径是 $R 内部编号名，按路径写出去落地会错名；
+    // 改走 PIDL 数据对象（带 ID 列表），由 Shell 按原名落地。
+    bool written;
+    if (IsRecycleBinPath())
+    {
+        const auto pidls = m_fileListView.GetSelectedPidlBytes();
+        written = shellclip::WriteFilesByPidl(pidls, false, m_hWnd);
+    }
+    else
+    {
+        written = shellclip::WriteFiles(selected, false, m_hWnd);
+    }
+
+    if (!written)
     {
         Logger::Warn(L"写入系统剪贴板失败（可能被别的程序占用）");
         return;
@@ -4727,8 +4754,20 @@ void MainWindow::DoCut()
     // 提示用户"这些已经被拿走了，还没落地"
     m_fileListView.SetCutPaths(selected);
 
-    // 剪切要多写一个"首选效果 = 移动"，接收方才知道粘完要删源
-    if (!shellclip::WriteFiles(selected, true, m_hWnd))
+    // 剪切要多写一个"首选效果 = 移动"，接收方才知道粘完要删源。
+    // 回收站同样走 PIDL 通道，避免落地成 $R 内部编号名。
+    bool written;
+    if (IsRecycleBinPath())
+    {
+        const auto pidls = m_fileListView.GetSelectedPidlBytes();
+        written = shellclip::WriteFilesByPidl(pidls, true, m_hWnd);
+    }
+    else
+    {
+        written = shellclip::WriteFiles(selected, true, m_hWnd);
+    }
+
+    if (!written)
     {
         Logger::Warn(L"写入系统剪贴板失败（可能被别的程序占用）");
         return;
@@ -5398,6 +5437,53 @@ bool MainWindow::SelectedEntryPidls(const std::vector<std::wstring>& paths,
     return !pidls.empty();
 }
 
+// 回收站「还原」：走 Shell restore 动词把选中项搬回原位置；不进撤销栈
+void MainWindow::RestoreSelection()
+{
+    if (!IsRecycleBinPath())
+    {
+        return;
+    }
+
+    auto pidls = m_fileListView.GetSelectedPidlBytes();
+    if (pidls.empty())
+    {
+        return;
+    }
+
+    HWND owner = m_hWnd;
+    std::thread([pidls, owner]()
+    {
+        const HRESULT hr = shellops::RestoreShellItemPidls(pidls, owner);
+        if (FAILED(hr))
+        {
+            Logger::Warn(L"回收站还原失败：" + Logger::FormatHresult(hr));
+        }
+        ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE, 0, 0);
+    }).detach();
+}
+
+// 回收站「清空回收站」：系统自带确认框与进度；彻底删除、不可撤销
+void MainWindow::EmptyRecycleBin()
+{
+    if (!IsRecycleBinPath())
+    {
+        return;
+    }
+
+    HWND owner = m_hWnd;
+    std::thread([owner]()
+    {
+        // flags=0：保留系统"确实要清空"确认框、进度条与提示音
+        const HRESULT hr = static_cast<HRESULT>(::SHEmptyRecycleBinW(owner, nullptr, 0));
+        if (FAILED(hr))
+        {
+            Logger::Warn(L"清空回收站失败：" + Logger::FormatHresult(hr));
+        }
+        ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE, 0, 0);
+    }).detach();
+}
+
 void MainWindow::DoDelete(bool permanent)
 {
     const auto t0 = std::chrono::steady_clock::now();
@@ -5421,6 +5507,19 @@ void MainWindow::DoDelete(bool permanent)
     {
         Logger::Info(L"删除：压缩包内部项暂不支持，已忽略");
         return;
+    }
+
+    // 回收站里删掉的是彻底删除（不再进回收站、找不回），视同永久删除：
+    // 走永久删除通道（系统弹确认框），并且不进撤销栈。
+    const bool inRecycleBin = IsRecycleBinPath();
+    permanent = permanent || inRecycleBin;
+
+    // 回收站项的 fullPath 是 $Recycle.Bin 内部 $R 路径，路径通道不可靠，
+    // 按 PIDL 定位删除；这里先在 UI 线程把选中项的 PIDL 字节取好。
+    std::vector<std::vector<unsigned char>> pidls;
+    if (inRecycleBin)
+    {
+        SelectedEntryPidls(selected, pidls);
     }
 
     // 记下删的是哪些，成功之后直接从列表里摘掉这几行，不用重扫目录
@@ -5453,8 +5552,14 @@ void MainWindow::DoDelete(bool permanent)
     Logger::Info(std::wstring(permanent ? L"开始永久删除 " : L"开始删除 ") +
                  std::to_wstring(selected.size()) + L" 项");
 
-    StartFileOperation(job, [selected, owner, permanent]() -> HRESULT
+    StartFileOperation(job, [selected, pidls, owner, inRecycleBin, permanent]() -> HRESULT
     {
+        // 回收站：按 PIDL 走外壳 delete 动词（系统弹"确实要永久删除"确认框）
+        if (inRecycleBin)
+        {
+            return shellops::DeleteShellItemPidls(pidls, owner);
+        }
+
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框
         if (permanent)
         {

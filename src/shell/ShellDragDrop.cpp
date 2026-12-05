@@ -693,10 +693,12 @@ struct ShellDataObjectHolder
 // 最近几次的标准数据对象，和上面一样延迟释放
 std::vector<std::shared_ptr<ShellDataObjectHolder>> g_recentShellObjects;
 
-// 造标准数据对象。要求所有文件在同一个父目录下（跨目录多选时返回空，让调用方退回简单对象）。
-std::shared_ptr<ShellDataObjectHolder> CreateShellDataObject(const std::vector<std::wstring>& paths)
+// 已有一批绝对 PIDL（所有权移交给 holder），造标准壳数据对象。
+// 要求所有文件在同一个父目录下（跨目录多选时返回空，让调用方退回简单对象）。
+std::shared_ptr<ShellDataObjectHolder> CreateShellDataObjectFromAbsPidls(
+        const std::vector<PIDLIST_ABSOLUTE>& fullPidls)
 {
-    if (paths.empty())
+    if (fullPidls.empty())
     {
         return nullptr;
     }
@@ -706,9 +708,8 @@ std::shared_ptr<ShellDataObjectHolder> CreateShellDataObject(const std::vector<s
     PIDLIST_ABSOLUTE              parentPidl = nullptr;   // 所有项的公共父目录
     std::vector<PIDLIST_RELATIVE> children;               // 各项相对父目录的 PIDL
 
-    for (const auto& path : paths)
+    for (const PIDLIST_ABSOLUTE full : fullPidls)
     {
-        PIDLIST_ABSOLUTE full = ::ILCreateFromPathW(path.c_str());
         if (full == nullptr)
         {
             return nullptr;
@@ -767,21 +768,103 @@ std::shared_ptr<ShellDataObjectHolder> CreateShellDataObject(const std::vector<s
     holder->object = std::move(object);
     return holder;
 }
+
+// 从路径反解析 PIDL 再造标准数据对象（普通磁盘目录走这条）。
+std::shared_ptr<ShellDataObjectHolder> CreateShellDataObject(const std::vector<std::wstring>& paths)
+{
+    if (paths.empty())
+    {
+        return nullptr;
+    }
+
+    std::vector<PIDLIST_ABSOLUTE> fullPidls;
+    fullPidls.reserve(paths.size());
+
+    for (const auto& path : paths)
+    {
+        PIDLIST_ABSOLUTE full = ::ILCreateFromPathW(path.c_str());
+        if (full == nullptr)
+        {
+            // 释放前面已经解析出来的（holder 还没建，这里手动清）
+            for (auto pidl : fullPidls)
+            {
+                ::ILFree(pidl);
+            }
+            return nullptr;
+        }
+        fullPidls.push_back(full);
+    }
+
+    return CreateShellDataObjectFromAbsPidls(fullPidls);
+}
+
+// 直接用枚举时记下的绝对 PIDL 字节造标准数据对象（回收站等虚拟命名空间走这条：
+// 它们的磁盘路径是 $R/$I 内部编号名，反解析不出正确的 Shell 项）。
+std::shared_ptr<ShellDataObjectHolder> CreateShellDataObjectFromPidlBytes(
+        const std::vector<std::vector<unsigned char>>& pidlBytes)
+{
+    if (pidlBytes.empty())
+    {
+        return nullptr;
+    }
+
+    std::vector<PIDLIST_ABSOLUTE> fullPidls;
+    fullPidls.reserve(pidlBytes.size());
+
+    for (const auto& bytes : pidlBytes)
+    {
+        if (bytes.size() < sizeof(USHORT) * 2)
+        {
+            for (auto pidl : fullPidls)
+            {
+                ::ILFree(pidl);
+            }
+            return nullptr;
+        }
+
+        // PIDL 内部只有偏移量、没有指针，直接按字节拷一份即可跨线程/跨场景复用
+        PIDLIST_ABSOLUTE full =
+            static_cast<PIDLIST_ABSOLUTE>(::CoTaskMemAlloc(bytes.size()));
+        if (full == nullptr)
+        {
+            for (auto pidl : fullPidls)
+            {
+                ::ILFree(pidl);
+            }
+            return nullptr;
+        }
+        std::memcpy(full, bytes.data(), bytes.size());
+        fullPidls.push_back(full);
+    }
+
+    return CreateShellDataObjectFromAbsPidls(fullPidls);
+}
 }
 
 DWORD DoDragFiles(const std::vector<std::wstring>& paths,
                   HWND                            sourceWindow,
                   POINT                           dragPointClient,
                   DWORD                           allowedEffects,
-                  DWORD                           preferredEffect)
+                  DWORD                           preferredEffect,
+                  const std::vector<std::vector<unsigned char>>* pidlBytes)
 {
     if (paths.empty())
     {
         return DROPEFFECT_NONE;
     }
 
-    // 优先用标准壳数据对象（和资源管理器一致），造不出来才用我们自己的简单对象
-    std::shared_ptr<ShellDataObjectHolder> shellHolder = CreateShellDataObject(paths);
+    // 优先用标准壳数据对象（和资源管理器一致），造不出来才用我们自己的简单对象。
+    // 传了 PIDL 字节（回收站等虚拟命名空间）就直接按 PIDL 造，避免把 $R 内部编号名
+    // 当成路径反解析出错误的 Shell 项。
+    std::shared_ptr<ShellDataObjectHolder> shellHolder;
+    if (pidlBytes != nullptr && !pidlBytes->empty())
+    {
+        shellHolder = CreateShellDataObjectFromPidlBytes(*pidlBytes);
+    }
+    if (shellHolder == nullptr)
+    {
+        shellHolder = CreateShellDataObject(paths);
+    }
 
     wil::com_ptr<IDataObject> dataObject;
     if (shellHolder != nullptr)
@@ -883,6 +966,42 @@ DWORD DoDragFiles(const std::vector<std::wstring>& paths,
     }
 
     return finalEffect;
+}
+
+// ----------------------------------------------------------------------------
+// 对外：按 PIDL 字节造标准壳数据对象（带 Shell IDList Array），供拖出与剪贴板复用。
+// 成功时 *outObject 带一次引用，调用方用完 Release；holder 与 PIDL 进近期缓存延迟释放。
+// ----------------------------------------------------------------------------
+bool CreateShellDataObjectFromPidlBytes(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                                        IDataObject** outObject)
+{
+    if (outObject == nullptr)
+    {
+        return false;
+    }
+    *outObject = nullptr;
+
+    auto holder = CreateShellDataObjectFromPidlBytes(pidlBytes);
+    if (holder == nullptr)
+    {
+        return false;
+    }
+
+    g_recentShellObjects.push_back(holder);
+    while (g_recentShellObjects.size() > kKeepRecentDataObjects)
+    {
+        g_recentShellObjects.erase(g_recentShellObjects.begin());
+    }
+
+    IDataObject* raw = nullptr;
+    const HRESULT hr = holder->object->QueryInterface(IID_IDataObject,
+                                                       reinterpret_cast<void**>(&raw));
+    if (FAILED(hr) || raw == nullptr)
+    {
+        return false;
+    }
+    *outObject = raw;
+    return true;
 }
 
 // ============================================================================
