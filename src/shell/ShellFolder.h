@@ -80,6 +80,9 @@ struct ShellEntry
     bool         isSystemFile = false;
     uint64_t     size     = 0;      // 文件大小（字节）；文件夹固定为 0
     FILETIME     modified = {};     // 修改时间（UTC）；取不到时全为 0
+    // 删除时间（UTC）：只有「回收站」枚举时才去读 System.Recycle.DateDeleted，
+    // 普通目录一律留 0（省掉每项一次 COM 属性查询）。取不到时全为 0。
+    FILETIME     deleted  = {};
 
     // ----------------------------------------------------------------
     // 这一项的「绝对 PIDL」原始字节（只在 Shell 命名空间目录里填）

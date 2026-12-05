@@ -359,10 +359,10 @@ bool DisplayDefaultsDialog::SortDisabledForKey(const std::wstring& key)
 
 bool DisplayDefaultsDialog::GroupDisabledForKey(const std::wstring& key)
 {
-    // 分组只对普通磁盘目录生效；此电脑 / 控制面板 / 回收站这类虚拟位置不分组
+    // 分组只对普通磁盘目录 + 回收站生效；此电脑 / 控制面板这类虚拟位置不分组。
+    // 回收站按「删除日期」分组，已纳入可用范围。
     return key == core::kDisplayKeyThisPc ||
-           key == core::kDisplayKeyControlPanel ||
-           key == core::kDisplayKeyRecycleBin;
+           key == core::kDisplayKeyControlPanel;
 }
 
 // ----------------------------------------------------------------------------

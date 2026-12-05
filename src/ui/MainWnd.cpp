@@ -313,6 +313,17 @@ static uint64_t FileTimeValue(const FILETIME& time){
     return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | static_cast<uint64_t>(time.dwLowDateTime);
 }
 
+// 取条目用于「日期」排序/分组的时间字段：
+// 回收站取删除时间；删除时间取不到（为 0）时退回修改时间；普通目录一律取修改时间。
+static const FILETIME& DateField(const shell::ShellEntry& e, bool recycleBin)
+{
+    if (recycleBin && FileTimeValue(e.deleted) != 0)
+    {
+        return e.deleted;
+    }
+    return e.modified;
+}
+
 // 排序规则
 //   层级（升序）：系统项 → 文件夹 → 文件；降序整体镜像反过来：文件 → 文件夹 → 系统项。
 //   也就是说「系统项优先」「文件夹优先」这两条分组规则也随升降序反转，
@@ -322,7 +333,8 @@ static uint64_t FileTimeValue(const FILETIME& time){
 static bool CompareEntries(const shell::ShellEntry& left,
                            const shell::ShellEntry& right,
                            int  column,
-                           bool ascending)
+                           bool ascending,
+                           bool recycleBin)
 {
     // 系统项优先：升序系统项在前；降序反过来，非系统（桌面）项在前。
     if (left.isSystemItem != right.isSystemItem)
@@ -351,10 +363,10 @@ static bool CompareEntries(const shell::ShellEntry& left,
 
     switch (column)
     {
-    case 1:   // 修改日期
+    case 1:   // 日期（回收站为删除时间，普通目录为修改时间）
     {
-        uint64_t a = FileTimeValue(left.modified);
-        uint64_t b = FileTimeValue(right.modified);
+        uint64_t a = FileTimeValue(DateField(left, recycleBin));
+        uint64_t b = FileTimeValue(DateField(right, recycleBin));
         if (a != b)
         {
             result = (a < b) ? -1 : 1;
@@ -398,7 +410,7 @@ MainWindow::MainWindow()
     // 把排序规则交给列表控件：新建文件夹后要按这个规则插到正确位置
     m_fileListView.SetComparator([this](const shell::ShellEntry& left, const shell::ShellEntry& right)
     {
-        return CompareEntries(left, right, m_sortColumn, m_sortAscending);
+        return CompareEntries(left, right, m_sortColumn, m_sortAscending, IsRecycleBinPath());
     });
 }
 
@@ -7675,7 +7687,7 @@ void MainWindow::SortAndGroupEntries(std::vector<shell::ShellEntry>& entries, in
     std::sort(items.begin(), items.end(),
               [this](const shell::ShellEntry& left, const shell::ShellEntry& right)
               {
-                  return CompareEntries(left, right, m_sortColumn, m_sortAscending);
+                  return CompareEntries(left, right, m_sortColumn, m_sortAscending, IsRecycleBinPath());
               });
 
     entries = std::move(items);
@@ -7707,14 +7719,27 @@ bool MainWindow::IsGroupingView(FileListView::ViewMode mode)
            mode == FileListView::ViewMode::Tiles;
 }
 
+// 当前路径是不是回收站（删除时间字段、「删除日期」文案都按这一位切换）
+bool MainWindow::IsRecycleBinPath() const
+{
+    const std::wstring& path = m_history.Current();
+    return ::_wcsicmp(path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+}
+
 // 目录是否适合叠加自动分组（不看当前选没选分组）：
 // 普通磁盘目录；此电脑走自带形态分组，压缩包内部是虚拟项，::/shell: 是虚拟命名空间，都排除。
+// 回收站单独放行：它按「删除日期」分组，走的是普通日期分组流程。
 bool MainWindow::IsGroupingPath() const
 {
     const std::wstring& path = m_history.Current();
     if (path.empty())
     {
         return false;
+    }
+
+    if (IsRecycleBinPath())
+    {
+        return true;
     }
 
     if (_wcsicmp(path.c_str(), shell::kThisPcPath) == 0)
@@ -7871,7 +7896,7 @@ struct ResolvedGroup
     int          order; // 组间排序序号（类型分组不用，按文案自然序）
 };
 
-static ResolvedGroup ResolveGroupKey(const shell::ShellEntry& e, core::GroupBy by)
+static ResolvedGroup ResolveGroupKey(const shell::ShellEntry& e, core::GroupBy by, bool recycleBin)
 {
     switch (by)
     {
@@ -7880,7 +7905,7 @@ static ResolvedGroup ResolveGroupKey(const shell::ShellEntry& e, core::GroupBy b
 
     case core::GroupBy::Date:
     {
-        const int o = DateBucketOrder(e.modified);
+        const int o = DateBucketOrder(DateField(e, recycleBin));
         return { kDateBucketName[o], o };
     }
 
@@ -7934,7 +7959,7 @@ void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perR
 
     for (auto& e : items)
     {
-        const ResolvedGroup key = ResolveGroupKey(e, m_groupBy);
+        const ResolvedGroup key = ResolveGroupKey(e, m_groupBy, IsRecycleBinPath());
         auto it = index.find(key.name);
         if (it == index.end())
         {

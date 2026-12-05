@@ -582,6 +582,7 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // ---- 排序（点表头 / 右键排序菜单）----
     void OnColumnClick(int column);
     bool IsSortDisabledHere() const;      // 此电脑分组视图：排序整体禁用
+    bool IsRecycleBinPath() const;        // 当前路径是不是回收站（删除时间/删除日期文案专用判定）
     void SortByColumn(int column);        // 按指定列排序：同列切方向，异列从升序开始
     void SetSortAscending(bool ascending); // 在当前列上设定升/降序
     void ApplySortState();       // 按当前列/方向重排并刷新表头箭头、整表

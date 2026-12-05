@@ -296,6 +296,8 @@ public:
 
 private:
     void ApplyColumns();
+    // 按当前路径刷新日期列表头文案：回收站显示「删除日期」，其余显示「修改日期」
+    void UpdateTimeHeaderForPath(const std::wstring& path);
     void LayoutColumns();
 
     // 列表视图（单列那种）：控件自己按"最长名字"算列宽，窗口变宽后它不会重算，
@@ -379,6 +381,9 @@ private:
     Comparator                                    m_comparator;
     ColumnWidthChangedCallback                    m_onColumnWidthChanged;
     SelectionChangedCallback                      m_onSelectionChanged;
+
+    // 日期列表头文案：普通目录「修改日期」，回收站「删除日期」
+    std::wstring                                  m_timeHeaderText = L"修改日期";
 
     // 三列固定列的宽度（用户可以拖表头改，改完会存进配置）
     int                                           m_timeColumnWidth = 160;

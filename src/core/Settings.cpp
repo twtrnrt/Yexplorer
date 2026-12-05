@@ -1046,8 +1046,7 @@ void Settings::RemoveDisplayDefault(const std::wstring& key)
 void Settings::EnsureBuiltinDisplayDefaults()
 {
     // 内置默认：每条初始的视图 / 排序 / 分组。
-    // 下载 = 按日期分组 + 日期逆序；回收站本轮维持现状（小图标、名称升序、不分组），
-    // 删除时间分组留到第二步再做。
+    // 下载、回收站 = 按日期分组 + 日期逆序（回收站取删除时间，最新删除在前）。
     struct BuiltinDefault
     {
         const wchar_t* key;
@@ -1062,7 +1061,7 @@ void Settings::EnsureBuiltinDisplayDefaults()
         { kDisplayKeyThisPc,        4, 0, true,  0 },  // 平铺
         { kDisplayKeyControlPanel,  4, 0, true,  0 },  // 平铺
         { kDisplayKeyDownloads,     3, 1, false, 2 },  // 详细信息 / 日期逆序 / 按日期分组
-        { kDisplayKeyRecycleBin,    1, 0, true,  0 },  // 小图标 / 名称升序 / 不分组
+        { kDisplayKeyRecycleBin,    3, 1, false, 2 },  // 详细信息 / 删除日期逆序 / 按删除日期分组
     };
 
     for (const auto& b : builtins)

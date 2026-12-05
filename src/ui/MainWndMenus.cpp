@@ -1331,10 +1331,13 @@ void MainWindow::FillSortMenuContents(HMENU subMenu)
         return;
     }
 
+    // 回收站日期按「删除日期」，普通目录按「修改日期」
+    const std::wstring dateText = IsRecycleBinPath() ? L"删除日期(&D)" : L"修改日期(&D)";
+
     ::AppendMenuW(subMenu, MF_STRING | (m_sortColumn == 0 ? MF_CHECKED : 0),
                   kCommandSortName, L"名称(&N)");
     ::AppendMenuW(subMenu, MF_STRING | (m_sortColumn == 1 ? MF_CHECKED : 0),
-                  kCommandSortDate, L"修改日期(&D)");
+                  kCommandSortDate, dateText.c_str());
     ::AppendMenuW(subMenu, MF_STRING | (m_sortColumn == 2 ? MF_CHECKED : 0),
                   kCommandSortType, L"类型(&T)");
     ::AppendMenuW(subMenu, MF_STRING | (m_sortColumn == 3 ? MF_CHECKED : 0),
@@ -1364,12 +1367,14 @@ void MainWindow::FillGroupMenuContents(HMENU subMenu)
     }
 
     using core::GroupBy;
+    // 回收站日期按「删除日期」，普通目录按「修改日期」
+    const std::wstring dateText = IsRecycleBinPath() ? L"删除日期(&D)" : L"修改日期(&D)";
     ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::None ? MF_CHECKED : 0),
                   kCommandGroupNone, L"无(&N)");
     ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Type ? MF_CHECKED : 0),
                   kCommandGroupType, L"类型(&T)");
     ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Date ? MF_CHECKED : 0),
-                  kCommandGroupDate, L"修改日期(&D)");
+                  kCommandGroupDate, dateText.c_str());
     ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::NameInitial ? MF_CHECKED : 0),
                   kCommandGroupNameInitial, L"名称首字母(&I)");
     ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Size ? MF_CHECKED : 0),

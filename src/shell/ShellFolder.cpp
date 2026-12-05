@@ -318,10 +318,36 @@ bool IsDesktopSystemItem(const std::wstring& fullPath)
 }
 
 // ----------------------------------------------------------------------------
+// System.Recycle.DateDeleted（回收站删除时间）属性键
+//
+// 本机 SDK 的 propkey.h 没有预定义这个常量，属性键由 PSGetPropertyKeyFromName
+// 在本机解析确认：fmtid={9B174B33-40FF-11D2-A27E-00C04FC30871}、pid=3。
+// ----------------------------------------------------------------------------
+static const PROPERTYKEY PKEY_Recycle_DateDeleted =
+    { { 0x9B174B33, 0x40FF, 0x11D2, 0xA2, 0x7E, 0x00, 0xC0, 0x4F, 0xC3, 0x08, 0x71 }, 3 };
+
+// ----------------------------------------------------------------------------
+// 是不是回收站根目录（精确匹配回收站命名空间 GUID）
+// ----------------------------------------------------------------------------
+static bool IsRecycleBinPath(const std::wstring& path)
+{
+    std::wstring normalized = path;
+    while (!normalized.empty() && (normalized.back() == L'\\' || normalized.back() == L'/'))
+    {
+        normalized.pop_back();
+    }
+    return ::_wcsicmp(normalized.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+}
+
+// ----------------------------------------------------------------------------
 // 用 IShellItem2 补齐额外信息：绝对路径、大小、修改时间
 // 说明：这些属性不是所有项都有（虚拟项就没有文件系统路径），取不到就留空。
+//
+// readDeleted：只有回收站传 true，才去读删除时间；普通目录传 false，
+// 避免每项多一次「属性不存在」的 COM 往返。
 // ----------------------------------------------------------------------------
-void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl, shell::ShellEntry& entry)
+void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl,
+                   shell::ShellEntry& entry, bool readDeleted)
 {
     wil::com_ptr<IShellItem2> item2;
     HRESULT hr = ::SHCreateItemWithParent(nullptr, folder, childPidl, IID_PPV_ARGS(item2.put()));
@@ -356,6 +382,16 @@ void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl, shell::ShellEn
     if (SUCCEEDED(item2->GetFileTime(PKEY_DateModified, &modified)))
     {
         entry.modified = modified;
+    }
+
+    // 删除时间：仅回收站读取。普通文件这个属性不存在，不查就省掉一次 COM 往返。
+    if (readDeleted)
+    {
+        FILETIME deleted = {};
+        if (SUCCEEDED(item2->GetFileTime(PKEY_Recycle_DateDeleted, &deleted)))
+        {
+            entry.deleted = deleted;
+        }
     }
 
     // 大小
@@ -941,7 +977,7 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 std::chrono::steady_clock::now() - tStep1).count();
 
             auto tStep2 = std::chrono::steady_clock::now();
-            FillExtraInfo(folder.get(), childPidl, entry);
+            FillExtraInfo(folder.get(), childPidl, entry, IsRecycleBinPath(path));
             msExtra += std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tStep2).count();
 

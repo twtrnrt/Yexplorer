@@ -574,6 +574,28 @@ void FileListView::ApplyFont()
     }
 }
 
+// 按当前路径刷新日期列表头文案：回收站显示「删除日期」，其余显示「修改日期」
+void FileListView::UpdateTimeHeaderForPath(const std::wstring& path)
+{
+    const bool recycleBin =
+        ::_wcsicmp(path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+    const std::wstring text = recycleBin ? L"删除日期" : L"修改日期";
+    if (text == m_timeHeaderText)
+    {
+        return;
+    }
+    m_timeHeaderText = text;
+
+    if (m_hWnd == nullptr)
+    {
+        return;
+    }
+    LVCOLUMNW col = {};
+    col.mask     = LVCF_TEXT;
+    col.pszText  = const_cast<wchar_t*>(m_timeHeaderText.c_str());
+    ListView_SetColumn(m_hWnd, 1, &col);
+}
+
 void FileListView::ApplyColumns()
 {
     LVCOLUMNW column = {};
@@ -586,10 +608,10 @@ void FileListView::ApplyColumns()
     column.cx       = 300;
     ListView_InsertColumn(m_hWnd, 0, &column);
 
-    // 第 1 列：修改日期
+    // 第 1 列：日期（回收站为删除日期，普通目录为修改日期）
     column.iSubItem = 1;
     column.fmt      = LVCFMT_LEFT;
-    column.pszText  = const_cast<wchar_t*>(L"修改日期");
+    column.pszText  = const_cast<wchar_t*>(m_timeHeaderText.c_str());
     column.cx       = m_timeColumnWidth;
     ListView_InsertColumn(m_hWnd, 1, &column);
 
@@ -1359,6 +1381,9 @@ void FileListView::SetResult(std::shared_ptr<shell::EnumerateResult> result)
     }
 
     m_result = std::move(result);
+
+    // 按当前路径刷新日期列表头：回收站显示「删除日期」，其余显示「修改日期」
+    UpdateTimeHeaderForPath(m_result ? m_result->path : std::wstring());
 
     // 换目录 / 重新枚举了，之前攒的"按字母跳转"输入串就没意义了，清掉
     m_typeAhead.clear();
