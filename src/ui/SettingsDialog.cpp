@@ -1172,10 +1172,13 @@ void SettingsDialog::OnOverlayConfigButton()
 
 void SettingsDialog::OnDisplayDefaultsButton()
 {
-    // 打开「默认显示方式」配置窗口；确定后表已写回 Settings 并落盘，
-    // 主窗口下次进目录即按新表恢复，无需额外通知
+    // 打开「默认显示方式」配置窗口；确定后表已写回 Settings 并落盘。
+    // 记下"改过"，主窗口关闭设置后对当前目录重套一次显示方式（不重扫盘）。
     ui::DisplayDefaultsDialog dialog(m_hWnd);
-    dialog.ShowModal();
+    if (dialog.ShowModal())
+    {
+        m_displayDefaultsDirty = true;
+    }
 }
 
 bool SettingsDialog::RestoreSystemIntegration()

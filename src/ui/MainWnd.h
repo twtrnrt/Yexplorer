@@ -682,6 +682,8 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void PersistDisplayViewMode(int mode);
     void PersistDisplaySort(int column, bool ascending);
     void PersistDisplayGroup(core::GroupBy mode);
+    // 设置窗改完显示方式后，对当前目录内存态重套表 + 内存重排（不重扫盘）
+    void ApplyDisplayDefaultsToCurrent();
 
     // 独立记忆视图的位置（此电脑 / 控制面板）：
     // 是这类位置就返回它的内部标识，普通目录返回空串。

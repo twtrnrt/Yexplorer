@@ -2494,6 +2494,12 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             SyncShellWindowRegistration();
             ApplyWindowModeFromSettings();
 
+            // 显示方式表改了：当前目录内存态重套一次（不重扫盘）
+            if (dialog.DisplayDefaultsDirty())
+            {
+                ApplyDisplayDefaultsToCurrent();
+            }
+
             if (wasHidden != settings.ShowHiddenFiles() ||
                 wasSystem != settings.ShowSystemFiles() ||
                 wasOverlay != settings.OverlayEnabled() ||
@@ -8296,6 +8302,26 @@ void MainWindow::PersistDisplayGroup(core::GroupBy mode)
         return;
     }
     e->groupBy = static_cast<int>(mode);
+}
+
+void MainWindow::ApplyDisplayDefaultsToCurrent()
+{
+    const core::DisplayDefault* entry = CurrentDisplayEntry();
+    if (entry == nullptr)
+    {
+        return;
+    }
+
+    // 先把当前目录内存态按新表就位
+    m_sortColumn    = entry->sortColumn;
+    m_sortAscending = entry->sortAscending;
+    m_groupBy       = static_cast<core::GroupBy>(entry->groupBy);
+    m_viewMode      = static_cast<FileListView::ViewMode>(entry->viewMode);
+
+    // 内存里按新排序 / 分组重排一遍数据，再把视图套到控件，不重新扫磁盘
+    SortEntries();
+    m_fileListView.SetSortState(m_sortColumn, m_sortAscending);
+    ApplyViewMode(m_viewMode, false);
 }
 
 FileListView::ViewMode MainWindow::DefaultViewModeForCurrentPath() const

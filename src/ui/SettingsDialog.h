@@ -42,6 +42,9 @@ public:
     // 角标配置弹窗点过确定（套范围 / 顺序有改动），主窗口关闭设置后据此刷新当前目录
     bool OverlayConfigDirty() const { return m_overlayConfigDirty; }
 
+    // 「默认显示方式」弹窗点过确定（视图/排序/分组/固定有改动），主窗口关闭设置后据此重套当前目录
+    bool DisplayDefaultsDirty() const { return m_displayDefaultsDirty; }
+
 private:
     LRESULT HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) override;
 
@@ -133,6 +136,7 @@ private:
     bool  m_hotOverlayConfig = false;
     bool  m_pressedOverlayConfig = false;
     bool  m_overlayConfigDirty = false;
+    bool  m_displayDefaultsDirty = false;
 
     // 快捷方式箭头：图标左下角叠系统自带小箭头的开关复选框
     HWND  m_hCheckShortcutArrow = nullptr;
