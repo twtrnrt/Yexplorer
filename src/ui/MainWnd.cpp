@@ -9816,6 +9816,22 @@ void MainWindow::OnEnumerationDone()
     // （zip 内部能剪能删，rar/7z 这类只读，菜单只给「打开 / 复制」）
     m_currentIsContainer    = result->isContainer;
 
+    // 先按目标位置的显示默认表就位 排序 / 分组 / 视图（这里只改内存，控件在后面套）。
+    // 必须排在 SortAndGroupEntries 之前：否则会先用旧目录的排序/分组把数据排完、分完组，
+    // 之后才换内存变量却不重排，表现为切目录要按 F5 刷新才显示新位置的显示方式。
+    const core::DisplayDefault* displayEntry = CurrentDisplayEntry();
+    if (displayEntry != nullptr)
+    {
+        m_sortColumn    = displayEntry->sortColumn;
+        m_sortAscending = displayEntry->sortAscending;
+        m_groupBy       = static_cast<core::GroupBy>(displayEntry->groupBy);
+        m_viewMode      = static_cast<FileListView::ViewMode>(displayEntry->viewMode);
+    }
+    else
+    {
+        m_viewMode = DefaultViewModeForCurrentPath();
+    }
+
     // 按当前排序状态排一遍（默认名称升序）；分组生效时顺带聚合插标题
     // 2.4 卡顿排查：主线程各段计时，定位"窗口出来但内容卡住"堵在哪一段
     const auto tEnter = std::chrono::steady_clock::now();
@@ -9848,9 +9864,7 @@ void MainWindow::OnEnumerationDone()
     // 于是标题被当真实项再分一次，列表视图下就出现两行同名标题。
     if (_wcsicmp(result->path.c_str(), shell::kThisPcPath) == 0)
     {
-        // 视图是在这段之后才 ApplyViewMode 的，所以这里不能只看 m_viewMode，
-        // 还要按"当前目录默认该用哪种视图"算一遍，否则首次进此电脑会按
-        // 详细信息算，占位格就补错了。
+        // m_viewMode 上面已按本表恢复；双保险：默认视图也是平铺时按平铺算占位格。
         bool tilesView = (m_viewMode == FileListView::ViewMode::Tiles);
         if (DefaultViewModeForCurrentPath() == FileListView::ViewMode::Tiles)
         {
@@ -9864,20 +9878,8 @@ void MainWindow::OnEnumerationDone()
 
     m_thisPcPerRow = thisPcPerRow;
 
-    // 进入/刷新目录：按当前位置的显示默认表恢复 视图 / 排序 / 分组。
-    // 命中的条目 > 全局条目；表外不再有代码兜底默认。
-    const core::DisplayDefault* displayEntry = CurrentDisplayEntry();
-    if (displayEntry != nullptr)
-    {
-        m_sortColumn    = displayEntry->sortColumn;
-        m_sortAscending = displayEntry->sortAscending;
-        m_groupBy       = static_cast<core::GroupBy>(displayEntry->groupBy);
-        ApplyViewMode(static_cast<FileListView::ViewMode>(displayEntry->viewMode), false);
-    }
-    else
-    {
-        ApplyViewMode(DefaultViewModeForCurrentPath(), false);
-    }
+    // 排序 / 分组 / 视图的内存值上面已按本表就位，这里把视图套到列表控件上。
+    ApplyViewMode(m_viewMode, false);
     const auto tView = std::chrono::steady_clock::now();
 
     // ------------------------------------------------------------

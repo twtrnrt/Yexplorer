@@ -691,12 +691,13 @@ void SettingsDialog::Layout()
                      Scale(28), TRUE);
     }
 
-    // ---- 窗口：两项并排 ----
-    ::MoveWindow(m_hCheckTabs,           leftX,  Scale(276), colW, rowHeight, TRUE);
-    ::MoveWindow(m_hCheckSingleInstance, rightX, Scale(276), colW, rowHeight, TRUE);
-
-    // 「默认显示方式」：位置视图 / 排序 / 分组记忆配置入口
-    ::MoveWindow(m_hDisplayButton, leftX, Scale(304), colW, Scale(28), TRUE);
+    // ---- 窗口：一行三列（多标签模式 / 只允许一个实例 / 默认显示方式）----
+    const int col3W = (width - colGap * 2) / 3;
+    const int midX  = leftX + col3W + colGap;
+    const int btn3X = midX + col3W + colGap;
+    ::MoveWindow(m_hCheckTabs,           leftX, Scale(276), col3W, rowHeight, TRUE);
+    ::MoveWindow(m_hCheckSingleInstance, midX,  Scale(276), col3W, rowHeight, TRUE);
+    ::MoveWindow(m_hDisplayButton,      btn3X, Scale(276), col3W, btnHeight, TRUE);
 
     // ---- 注册与集成：总开关放卡片标题行右侧，下面两列明细 ----
     const int allRegWidth = Scale(96);
