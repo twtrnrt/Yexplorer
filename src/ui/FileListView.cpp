@@ -481,24 +481,6 @@ void FileListView::SetViewMode(ViewMode mode)
         ListView_SetIconSpacing(m_hWnd, kSmallIconColumnWidth, 28);
     }
 
-    // 详细信息是报表（LVS_REPORT）视图，行距不走 SetIconSpacing，
-    // 行高由控件按字体算；这里单独把行高整体 +4（默认余量约 2，再补 4）。
-    if (mode == ViewMode::Details)
-    {
-        HDC hdc = ::GetDC(m_hWnd);
-        if (hdc != nullptr)
-        {
-            HGDIOBJ oldFont = ::SelectObject(hdc, m_hFont);
-            TEXTMETRICW tm = {};
-            ::GetTextMetricsW(hdc, &tm);
-            ::SelectObject(hdc, oldFont);
-            ::ReleaseDC(m_hWnd, hdc);
-
-            // LVM_SETITEMHEIGHT = LVM_FIRST(0x1000) + 33；当前 commctrl 头未暴露该宏
-            ::SendMessageW(m_hWnd, 0x1021, 0, tm.tmHeight + 6);
-        }
-    }
-
     // 触发控件按新样式重排（不改尺寸，只让它重算布局）
     RECT clientRect = {};
     ::GetClientRect(m_hWnd, &clientRect);
@@ -581,7 +563,7 @@ void FileListView::ApplyFont()
     if (::SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(headerMetrics), &headerMetrics, 0))
     {
         LOGFONTW logFont = headerMetrics.lfMessageFont;
-        logFont.lfHeight = logFont.lfHeight - 1;   // 比正文小一号
+        logFont.lfHeight = logFont.lfHeight - 2;   // 比正文小两档（分组标题再小一号）
         logFont.lfWeight = FW_NORMAL;
         m_hHeaderFont    = ::CreateFontIndirectW(&logFont);
     }
@@ -3193,7 +3175,6 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                     COLORREF oldColor = ::SetTextColor(customDraw->nmcd.hdc, RGB(96, 96, 96));
 
                     rowRect.left += 6;   // 左边留一点缩进，看起来像小标题
-                    rowRect.top  += 5;   // 标题文字靠上画，底部多留一点白，和下面条目拉开
 
                     ::DrawTextW(customDraw->nmcd.hdc,
                                 m_result->entries[index].name.c_str(), -1,
