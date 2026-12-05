@@ -98,14 +98,22 @@ void MainWindow::ShowContextMenu(POINT screenPoint)
 
         if (result != nullptr)
         {
-            const int index = ListView_GetNextItem(m_fileListView.Handle(), -1, LVNI_SELECTED);
-            if (index >= 0 && index < static_cast<int>(result->entries.size()))
+            // 全选 / 鼠标框选会把分组标题横条、占位格一起选中；这里必须跳过它们，
+            // 取第一个真实条目来判类型。否则抓到标题行就误判成「不弹菜单」直接 return。
+            for (int index = ListView_GetNextItem(m_fileListView.Handle(), -1, LVNI_SELECTED);
+                 index >= 0 && index < static_cast<int>(result->entries.size());
+                 index = ListView_GetNextItem(m_fileListView.Handle(), index, LVNI_SELECTED))
             {
                 const shell::ShellEntry& entry = result->entries[index];
-                isGroupHeader = entry.isGroupHeader || entry.isSpacer;
-                isFolder      = entry.isFolder;
+                if (entry.isGroupHeader || entry.isSpacer)
+                {
+                    continue;
+                }
+                isGroupHeader   = false;
+                isFolder        = entry.isFolder;
                 isContainerFile = entry.isContainerFile;
-                isSystemItem  = entry.isSystemItem;
+                isSystemItem    = entry.isSystemItem;
+                break;
             }
         }
 

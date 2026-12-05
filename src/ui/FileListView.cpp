@@ -26,6 +26,21 @@
 
 #pragma comment(lib, "uxtheme.lib")
 
+namespace
+{
+// 是不是回收站根目录（精确匹配回收站命名空间 GUID；口径与 ShellFolder / MainWnd 一致）
+bool IsRecycleBinListViewPath(const std::wstring& path)
+{
+    std::wstring normalized = path;
+    while (!normalized.empty() && (normalized.back() == L'\\' || normalized.back() == L'/'))
+    {
+        normalized.pop_back();
+    }
+    return ::_wcsicmp(normalized.c_str(),
+                      L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+}
+}
+
 // ============================================================================
 // 列定义
 // ============================================================================
@@ -2971,6 +2986,16 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
     case LVN_BEGINDRAG:
     {
         NMLISTVIEW* dragInfo = reinterpret_cast<NMLISTVIEW*>(lParam);
+
+        // 回收站项是受保护的命名空间虚拟项：拖到外部软件取不到真实路径，会错名 / 异常。
+        // 这里直接不启动鼠标拖拽；本程序内部搬运走右键复制→粘贴（PIDL 通道，原名落地），
+        // 搬回原目录用右键「还原」。
+        if (IsRecycleBinListViewPath(CurrentPath()))
+        {
+            Logger::Info(L"回收站项不启动鼠标拖拽；请用右键复制/粘贴或还原");
+            return 0;
+        }
+
         std::vector<std::wstring> paths = GetSelectedPaths();
         // 选中项的 PIDL 字节（回收站等虚拟命名空间才有；普通盘项为空）
         std::vector<std::vector<unsigned char>> pidls = GetSelectedPidlBytes();
