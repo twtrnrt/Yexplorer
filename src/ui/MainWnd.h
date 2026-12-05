@@ -589,7 +589,8 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void SortAndGroupEntries(std::vector<shell::ShellEntry>& entries, int perRow);  // 剔标题/占位→排序→分组聚合（两处复用）
 
     // ---- 分组依据（普通目录按类型/日期/首字母/大小分组）----
-    bool IsGroupingApplicable() const;                    // 当前目录是否允许分组（普通磁盘目录，排除此电脑/包内/虚拟项）
+    bool IsGroupingPath() const;                          // 目录是否适合分组（普通磁盘目录，排除此电脑/包内/虚拟项；不看当前选没选分组）
+    bool IsGroupingApplicable() const;                    // 当前分组是否真正生效：已选分组键 且 目录适合
     static bool IsGroupingView(FileListView::ViewMode mode);  // 分组只在详细/列表/平铺三个视图生效
     FileListView::ViewMode CurrentGroupingViewMode() const;  // 分组应采用的视图（旧视图值用默认视图兜底）
     void ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow);  // 聚合：按组键插标题行（平铺补占位格）

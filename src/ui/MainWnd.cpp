@@ -7701,20 +7701,16 @@ bool MainWindow::IsGroupingView(FileListView::ViewMode mode)
            mode == FileListView::ViewMode::Tiles;
 }
 
-bool MainWindow::IsGroupingApplicable() const
+// 目录是否适合叠加自动分组（不看当前选没选分组）：
+// 普通磁盘目录；此电脑走自带形态分组，压缩包内部是虚拟项，::/shell: 是虚拟命名空间，都排除。
+bool MainWindow::IsGroupingPath() const
 {
-    if (m_groupBy == core::GroupBy::None)
-    {
-        return false;
-    }
-
     const std::wstring& path = m_history.Current();
     if (path.empty())
     {
         return false;
     }
 
-    // 此电脑走自带的形态分组；压缩包内部是虚拟项；::/shell: 是虚拟命名空间，都不叠加自动分组
     if (_wcsicmp(path.c_str(), shell::kThisPcPath) == 0)
     {
         return false;
@@ -7729,6 +7725,13 @@ bool MainWindow::IsGroupingApplicable() const
     }
 
     return shell::IsFileSystemPath(path);
+}
+
+// 当前分组是否真正生效：已经选了分组键，且当前目录适合分组。
+// 菜单可用性只看 IsGroupingPath()（否则没选分组时入口会被一起藏掉，鸡生蛋）。
+bool MainWindow::IsGroupingApplicable() const
+{
+    return m_groupBy != core::GroupBy::None && IsGroupingPath();
 }
 
 // ============================================================================

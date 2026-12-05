@@ -729,10 +729,11 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
         [this](HMENU sub) { FillSortMenuContents(sub); },
         !IsSortDisabledHere()));
 
-    // 「分组依据」：只在普通磁盘目录可用（此电脑 / 包内 / 虚拟命名空间由 IsGroupingApplicable 排除）
+    // 「分组依据」：只在普通磁盘目录出现（此电脑 / 包内 / 虚拟命名空间由 IsGroupingPath 排除）。
+    // 这里只判目录适用性，不看当前选没选分组——否则未选分组时入口会被一起藏掉。
     specs.push_back(MakeSubmenu(L"group", L"分组依据(&G)",
         [this](HMENU sub) { FillGroupMenuContents(sub); },
-        IsGroupingApplicable()));
+        IsGroupingPath()));
 
     specs.push_back(MakeItem(L"refresh", L"刷新(&R)", kCommandRefresh));
 
