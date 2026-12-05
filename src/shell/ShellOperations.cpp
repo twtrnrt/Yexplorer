@@ -16,6 +16,9 @@
 
 #include <wil/com.h>
 
+#include <propsys.h>      // PSGetPropertyKeyFromName（读回收站项的原位置属性）
+#pragma comment(lib, "propsys.lib")
+
 #include <set>
 #include <string>
 #include <vector>
@@ -788,8 +791,8 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
 {
     wil::com_ptr<IFileOperation> operation;
 
-    // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站），
-    // 不带 FOF_NOCONFIRMATION（由 Shell 对整批弹一个永久删除确认框）。
+    // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站）。
+    // 回收站项不挂原生确认框，删除前的批量确认由调用方（MainWnd.DoDelete）统一弹。
     HRESULT hr = CreateFileOperation(operation, 0, owner);
     if (FAILED(hr))
     {
@@ -831,7 +834,9 @@ namespace
 // 只认"菜单项 ID"，给字符串会返回 E_INVALIDARG（实测）。
 // 所以先 QueryContextMenu 建一份菜单，再用 GetCommandString(GCS_VERBW)
 // 把每个项的动词名读出来，找到名字匹配的那一项，最后按它的 ID 执行。
-HRESULT InvokeShellVerbByPidl(const ITEMIDLIST* absolutePidl, const wchar_t* verb, HWND owner)
+HRESULT InvokeShellVerbByPidl(const ITEMIDLIST* absolutePidl,
+                              const std::vector<const wchar_t*>& verbs,
+                              HWND owner)
 {
     wil::com_ptr<IShellFolder> parent;
     PCITEMID_CHILD child = nullptr;
@@ -844,6 +849,7 @@ HRESULT InvokeShellVerbByPidl(const ITEMIDLIST* absolutePidl, const wchar_t* ver
 
     if (child == nullptr)
     {
+        Logger::Warn(L"外壳动词调用：子项 PIDL 为空");
         return E_FAIL;
     }
 
@@ -865,51 +871,63 @@ HRESULT InvokeShellVerbByPidl(const ITEMIDLIST* absolutePidl, const wchar_t* ver
         return E_OUTOFMEMORY;
     }
 
-    hr = contextMenu->QueryContextMenu(menu, 0, idFirst, idLast, CMF_NORMAL);
+    // 注意：QueryContextMenu 可能返回 0xA7 这类非致命状态码，菜单仍可能已建好项，
+    // 不能用 SUCCEEDED(hr) 门控后续遍历，否则动词项会被跳过。
+    contextMenu->QueryContextMenu(menu, 0, idFirst, idLast, CMF_NORMAL);
+    const int menuCount = ::GetMenuItemCount(menu);
 
     HRESULT result = E_FAIL;
     bool    found  = false;
 
-    if (SUCCEEDED(hr))
+    for (int i = 0; i < menuCount; ++i)
     {
-        const int menuCount = ::GetMenuItemCount(menu);
-
-        for (int i = 0; i < menuCount; ++i)
+        const UINT commandId = ::GetMenuItemID(menu, i);
+        if (commandId == 0 || commandId == static_cast<UINT>(-1))
         {
-            const UINT commandId = ::GetMenuItemID(menu, i);
-            if (commandId == 0 || commandId == static_cast<UINT>(-1))
-            {
-                continue;   // 分隔线 / 子菜单
-            }
-
-            const UINT offset = commandId - idFirst;
-
-            wchar_t verbName[128] = {};
-            if (FAILED(contextMenu->GetCommandString(offset, GCS_VERBW, nullptr,
-                                                     reinterpret_cast<CHAR*>(verbName),
-                                                     ARRAYSIZE(verbName)))
-                )
-            {
-                continue;
-            }
-
-            if (::_wcsicmp(verbName, verb) != 0)
-            {
-                continue;
-            }
-
-            CMINVOKECOMMANDINFOEX info = {};
-            info.cbSize  = sizeof(info);
-            info.fMask   = CMIC_MASK_UNICODE | CMIC_MASK_FLAG_NO_UI;
-            info.hwnd    = owner;
-            info.lpVerb  = MAKEINTRESOURCEA(offset);
-            info.lpVerbW = MAKEINTRESOURCEW(offset);
-            info.nShow   = SW_SHOWNORMAL;
-
-            result = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info));
-            found  = true;
-            break;
+            continue;   // 分隔线 / 子菜单
         }
+
+        const UINT offset = commandId - idFirst;
+
+        wchar_t verbName[128] = {};
+        if (FAILED(contextMenu->GetCommandString(offset, GCS_VERBW, nullptr,
+                                                 reinterpret_cast<CHAR*>(verbName),
+                                                 ARRAYSIZE(verbName))))
+        {
+            wcscpy_s(verbName, L"(无动词)");
+        }
+
+        // 候选动词里任一个命中就算匹配（不同系统/版本还原动词可能叫 undelete 或 restore）
+        bool verbMatch = false;
+        for (const wchar_t* candidate : verbs)
+        {
+            if (::_wcsicmp(verbName, candidate) == 0)
+            {
+                verbMatch = true;
+                break;
+            }
+        }
+        if (!verbMatch)
+        {
+            continue;
+        }
+
+        CMINVOKECOMMANDINFOEX info = {};
+        info.cbSize  = sizeof(info);
+        info.fMask   = CMIC_MASK_UNICODE | CMIC_MASK_FLAG_NO_UI;
+        info.hwnd    = owner;
+        info.lpVerb  = MAKEINTRESOURCEA(offset);
+        info.lpVerbW = MAKEINTRESOURCEW(offset);
+        info.nShow   = SW_SHOWNORMAL;
+
+        result = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info));
+        found  = true;
+        break;
+    }
+
+    if (!found)
+    {
+        Logger::Warn(L"外壳动词调用：菜单里没匹配到指定动词");
     }
 
     ::DestroyMenu(menu);
@@ -938,7 +956,7 @@ HRESULT DeleteShellItemPidls(const std::vector<std::vector<unsigned char>>& pidl
 
         const ITEMIDLIST* pidl = reinterpret_cast<const ITEMIDLIST*>(bytes.data());
 
-        const HRESULT hr = InvokeShellVerbByPidl(pidl, L"delete", owner);
+        const HRESULT hr = InvokeShellVerbByPidl(pidl, std::vector<const wchar_t*>{L"delete"}, owner);
         if (SUCCEEDED(hr))
         {
             anyDone = true;
@@ -977,8 +995,11 @@ HRESULT RestoreShellItemPidls(const std::vector<std::vector<unsigned char>>& pid
 
         const ITEMIDLIST* pidl = reinterpret_cast<const ITEMIDLIST*>(bytes.data());
 
-        // 回收站项的外壳动词 "restore"：由 Shell 搬回删除前的原目录
-        const HRESULT hr = InvokeShellVerbByPidl(pidl, L"restore", owner);
+        // 回收站项的外壳还原动词：实测 Win10/11 菜单动词名是 "undelete"（文案"还原"），
+        // 个别版本/场景也可能叫 "restore"，两个都列上，命中任一个即可。
+        // 由 Shell 自己把项搬回删除前的原目录。
+        const HRESULT hr = InvokeShellVerbByPidl(
+            pidl, std::vector<const wchar_t*>{L"undelete", L"restore"}, owner);
         if (SUCCEEDED(hr))
         {
             anyDone = true;
@@ -995,6 +1016,94 @@ HRESULT RestoreShellItemPidls(const std::vector<std::vector<unsigned char>>& pid
     }
 
     return S_OK;
+}
+
+// ============================================================================
+// 按绝对 PIDL 批量还原（回收站右键「还原」专用）
+//
+// 逐项 undelete 动词会每项各弹一次进度；这里读每项的「原位置(DeletedFrom)」，
+// 把多个 MoveItem 攒进同一个 IFileOperation，最后一次 PerformOperations，
+// 整批只出一个进度框，和资源管理器多选还原一致。
+// ============================================================================
+HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
+                            HWND owner)
+{
+    if (pidlBytes.empty())
+    {
+        return E_INVALIDARG;
+    }
+
+    // System.Recycle.DeletedFrom：该项删除前所在的原目录。SDK 的 propkey.h 没
+    // 预定义这个键，运行时按名字解析，只解析一次。
+    static PROPERTYKEY deletedFromKey = {};
+    static bool        keyResolved    = false;
+    if (!keyResolved)
+    {
+        ::PSGetPropertyKeyFromName(L"System.Recycle.DeletedFrom", &deletedFromKey);
+        keyResolved = true;
+    }
+
+    wil::com_ptr<IFileOperation> operation;
+    // 不弹确认、不弹错误 UI：还原是 Shell 已知的安全动作，整批交一个进度框统一呈现
+    HRESULT hr = CreateFileOperation(operation,
+                                     FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI,
+                                     owner);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    long long matchCount = 0;
+
+    for (const auto& bytes : pidlBytes)
+    {
+        if (bytes.size() < sizeof(USHORT) * 2)
+        {
+            continue;
+        }
+
+        // 枚举时存下的绝对 PIDL 原样拷回指针（PIDL 内部只有偏移量、没有指针）
+        PCIDLIST_ABSOLUTE pidl =
+            reinterpret_cast<PCIDLIST_ABSOLUTE>(const_cast<unsigned char*>(bytes.data()));
+
+        wil::com_ptr<IShellItem2> item2;
+        hr = ::SHCreateItemFromIDList(pidl, IID_IShellItem2, item2.put_void());
+        if (FAILED(hr))
+        {
+            Logger::Warn(L"批量还原：建 ShellItem 失败，跳过该项");
+            continue;
+        }
+
+        // 读删除前所在的原目录
+        LPWSTR deletedFrom = nullptr;
+        if (FAILED(item2->GetString(deletedFromKey, &deletedFrom)) || deletedFrom == nullptr)
+        {
+            Logger::Warn(L"批量还原：读不到原位置属性，跳过该项");
+            continue;
+        }
+
+        wil::com_ptr<IShellItem> destination;
+        hr = ::SHCreateItemFromParsingName(deletedFrom, nullptr,
+                                           IID_PPV_ARGS(destination.put()));
+        ::CoTaskMemFree(deletedFrom);
+        if (FAILED(hr) || destination == nullptr)
+        {
+            Logger::Warn(L"批量还原：原目录打不开，跳过该项");
+            continue;
+        }
+
+        // 搬回原目录 = 还原；先攒着，最后一次执行
+        operation->MoveItem(item2.get(), destination.get(), nullptr, nullptr);
+        ++matchCount;
+    }
+
+    if (matchCount == 0)
+    {
+        Logger::Warn(L"批量还原：没有可还原的项");
+        return E_FAIL;
+    }
+
+    return operation->PerformOperations();
 }
 
 // ============================================================================

@@ -5469,14 +5469,15 @@ void MainWindow::RestoreSelection()
     HWND owner = m_hWnd;
     std::thread([pidls, owner]()
     {
-        // 后台线程自己初始化 COM（STA）：Shell 的 restore 动词必须在 STA 公寓里跑；
-        // 不初始化时确认框能弹出、背后操作却落空（实测还原 0x80004005）。
+        // 后台线程自己初始化 COM（STA）：IFileOperation 必须在 STA 公寓里跑；
+        // 不初始化时进度框能弹出、背后操作却落空（实测还原 0x80004005）。
         HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
         HRESULT hr = E_FAIL;
         if (SUCCEEDED(initHr) || initHr == RPC_E_CHANGED_MODE)
         {
-            hr = shellops::RestoreShellItemPidls(pidls, owner);
+            // 批量还原：多个 MoveItem 攒进一个 FileOperation，整批只出一个进度框
+            hr = shellops::RestoreItemsByPidls(pidls, owner);
             if (FAILED(hr))
             {
                 Logger::Warn(L"回收站还原失败：" + Logger::FormatHresult(hr));
@@ -5573,6 +5574,22 @@ void MainWindow::DoDelete(bool permanent)
         SelectedEntryPidls(selected, pidls);
     }
 
+    // 回收站永久删除：整批先弹一次确认（对齐 Shift+Delete「删之前必须确认一次」）。
+    // FileOperation 对回收站命名空间项不挂原生确认框，这里由程序补这一次确认；
+    // 整批只问一遍，不逐项弹。默认聚焦「否」，防止误删。选「否」直接中止，
+    // 不记撤销、不动文件。普通删除（进回收站）保持原样，不弹这个框。
+    if (inRecycleBin)
+    {
+        std::wstring message = L"确实要永久删除这 " + std::to_wstring(selected.size()) +
+                               L" 项吗？\n此操作无法撤销。";
+        if (::MessageBoxW(m_hWnd, message.c_str(), L"永久删除",
+                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+        {
+            Logger::Info(L"回收站永久删除：用户在确认框选了否，已取消");
+            return;
+        }
+    }
+
     // 记下删的是哪些，成功之后直接从列表里摘掉这几行，不用重扫目录
     auto job = std::make_shared<FileOperationJob>();
     job->kind         = FileOperationKind::Delete;
@@ -5605,8 +5622,7 @@ void MainWindow::DoDelete(bool permanent)
 
     StartFileOperation(job, [selected, pidls, owner, inRecycleBin, permanent]() -> HRESULT
     {
-        // 回收站：整批 PIDL 交 IFileOperation 一次删除，Shell 对整批只弹一个
-        // 永久删除确认框（不再逐项动词、逐项弹框）
+        // 回收站：整批 PIDL 交 IFileOperation 一次删除；确认框已在上面 UI 线程弹过
         if (inRecycleBin)
         {
             return shellops::DeleteItemsByPidls(pidls, owner);
@@ -6831,6 +6847,38 @@ void MainWindow::ShowPropertiesForPath(const std::wstring& path)
     if (!::ShellExecuteExW(&info))
     {
         Logger::Warn(L"打开属性窗口失败：" + path);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 按绝对 PIDL 弹系统的「属性」窗口
+//
+// 回收站等虚拟项拿不到磁盘路径（SIGDN_FILESYSPATH 取不到 $R 路径），
+// 只能用枚举时存下的绝对 PIDL 定位；动词同样走 Shell 原生的 properties。
+// ---------------------------------------------------------------------------
+void MainWindow::ShowPropertiesByPidl(const std::vector<unsigned char>& pidlBytes)
+{
+    if (pidlBytes.size() < sizeof(USHORT) * 2)
+    {
+        return;
+    }
+
+    PCIDLIST_ABSOLUTE pidl =
+        reinterpret_cast<PCIDLIST_ABSOLUTE>(const_cast<unsigned char*>(pidlBytes.data()));
+
+    SHELLEXECUTEINFOW info = {};
+    info.cbSize = sizeof(info);
+    // SEE_MASK_IDLIST(0x4) | SEE_MASK_INVOKEIDLIST(0xC)：用 lpIDList 定位目标项
+    info.fMask   = 0x00000004 | 0x0000000C;
+    info.lpVerb  = L"properties";
+    info.lpIDList = const_cast<ITEMIDLIST*>(pidl);
+    info.hwnd    = m_hWnd;
+    info.nShow   = SW_SHOW;
+
+    if (!::ShellExecuteExW(&info))
+    {
+        Logger::Warn(L"按 PIDL 打开属性窗口失败：" +
+                     Logger::FormatHresult(static_cast<HRESULT>(::GetLastError())));
     }
 }
 
@@ -10296,6 +10344,18 @@ void MainWindow::OnItemActivated(size_t index)
     // 平铺视图里的占位格同理，双击没有任何反应
     if (entry.isSpacer)
     {
+        return;
+    }
+
+    // 回收站里的项：双击不打开文件、也不进入文件夹，而是弹系统原生属性窗
+    // （和资源管理器回收站双击行为一致）。多选双击不响应——系统回收站也没有
+    // 「多项目属性」这个入口。
+    if (IsRecycleBinPath())
+    {
+        if (m_fileListView.GetSelectedPaths().size() <= 1)
+        {
+            ShowPropertiesByPidl(entry.pidl);
+        }
         return;
     }
 

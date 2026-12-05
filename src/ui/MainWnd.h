@@ -472,6 +472,9 @@ private:
     // 按指定路径弹系统的「属性」窗口（左栏右键、列表里选中一项时都用它）
     void ShowPropertiesForPath(const std::wstring& path);
 
+    // 按绝对 PIDL 弹系统的「属性」窗口（回收站等虚拟项没有磁盘路径，只能走 PIDL）
+    void ShowPropertiesByPidl(const std::vector<unsigned char>& pidlBytes);
+
     // ---- 左栏（导航栏）右键菜单 ----
     //
     // 导航栏只上报"右键了哪个节点"，菜单构建和命令执行都在这里做，
