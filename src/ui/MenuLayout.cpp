@@ -99,7 +99,7 @@ unsigned SceneBitFor(MenuScene scene)
 
 const wchar_t* const kBackgroundDefault[] =
 {
-    L"view", L"sort", L"refresh", L"sep",
+    L"view", L"sort", L"group", L"refresh", L"sep",
     L"paste", L"sep",
     L"undo", L"redo", L"sep",
     L"newFolder", L"new", L"sep",
@@ -236,6 +236,7 @@ const std::vector<MenuItemInfo>& MenuItemCatalog()
     {
         { L"view",             L"查看",             SceneBitBackground },
         { L"sort",             L"排序",             SceneBitBackground },
+        { L"group",            L"分组依据",         SceneBitBackground },
         { L"refresh",          L"刷新",             SceneBitBackground },
         { L"paste",            L"粘贴",             SceneBitBackground },
         { L"newFolder",        L"新建文件夹",       SceneBitBackground },

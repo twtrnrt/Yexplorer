@@ -356,6 +356,15 @@ bool Settings::Load()
         m_showShortcutArrow = json.value("showShortcutArrow", true);
         m_addressBarRunEnabled = json.value("addressBarRunEnabled", true);
         m_showThumbnails = json.value("showThumbnails", true);
+
+        // 分组依据：整数落进合法区间才采用，坏配置回「不分组」
+        {
+            const int groupBy = json.value("groupBy", 0);
+            m_groupBy = (groupBy >= 0 && groupBy <= static_cast<int>(GroupBy::Size))
+                            ? static_cast<GroupBy>(groupBy)
+                            : GroupBy::None;
+        }
+
         m_overlaySets.clear();
         if (json.contains("overlaySets") && json["overlaySets"].is_array())
         {
@@ -714,6 +723,12 @@ bool Settings::Save()
     if (!m_showThumbnails)
     {
         json["showThumbnails"] = false;
+    }
+
+    // 分组依据默认不分组(0)，选了别的方式才写盘
+    if (m_groupBy != GroupBy::None)
+    {
+        json["groupBy"] = static_cast<int>(m_groupBy);
     }
     if (!m_overlaySets.empty())
     {

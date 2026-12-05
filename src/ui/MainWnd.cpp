@@ -16,6 +16,7 @@
 #include "ui/WindowRelay.h"
 #include "ui/BatchRenameDialog.h"
 #include "core/Format.h"
+#include "core/PinyinInitials.h"
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "core/Settings.h"
@@ -2340,6 +2341,23 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
         return true;
     case kCommandSortDesc:
         SetSortAscending(false);
+        return true;
+
+    // ---- 右键「分组依据 >」子菜单 ----
+    case kCommandGroupNone:
+        SetGroupByMode(core::GroupBy::None);
+        return true;
+    case kCommandGroupType:
+        SetGroupByMode(core::GroupBy::Type);
+        return true;
+    case kCommandGroupDate:
+        SetGroupByMode(core::GroupBy::Date);
+        return true;
+    case kCommandGroupNameInitial:
+        SetGroupByMode(core::GroupBy::NameInitial);
+        return true;
+    case kCommandGroupSize:
+        SetGroupByMode(core::GroupBy::Size);
         return true;
 
     // ---- 2026-11-18 新增的快捷键命令 ----
@@ -7629,20 +7647,367 @@ void MainWindow::SortEntries()
         return;
     }
 
-    // 分组标题行要留在最前面，不参加排序：
-    // 把开头那段标题行先切出来，只排后面真正的条目，排完再接回去。
-    size_t headerCount = 0;
-    while (headerCount < result->entries.size() && result->entries[headerCount].isGroupHeader)
+    const bool tiles = (CurrentGroupingViewMode() == FileListView::ViewMode::Tiles);
+    const int perRow = tiles ? m_fileListView.TilesPerRow() : 1;
+    SortAndGroupEntries(result->entries, perRow);
+}
+
+void MainWindow::SortAndGroupEntries(std::vector<shell::ShellEntry>& entries, int perRow)
+{
+    // 剔掉标题行 / 占位格再排序：分组开启后标题穿插在条目中间，
+    // 不能再只切「开头连续一段标题」。排完真条目后再由 ApplyGrouping 重新聚合插标题。
+    std::vector<shell::ShellEntry> items;
+    items.reserve(entries.size());
+    for (auto& entry : entries)
     {
-        ++headerCount;
+        if (!entry.isGroupHeader && !entry.isSpacer)
+        {
+            items.push_back(std::move(entry));
+        }
     }
 
-    std::sort(result->entries.begin() + static_cast<std::ptrdiff_t>(headerCount),
-              result->entries.end(),
+    std::sort(items.begin(), items.end(),
               [this](const shell::ShellEntry& left, const shell::ShellEntry& right)
               {
                   return CompareEntries(left, right, m_sortColumn, m_sortAscending);
               });
+
+    entries = std::move(items);
+
+    // 分组生效：按当前分组键重新聚合、插标题行（含平铺占位格）
+    if (IsGroupingApplicable() && IsGroupingView(CurrentGroupingViewMode()))
+    {
+        ApplyGrouping(entries, perRow);
+    }
+}
+
+// 当前分组应采用的视图模式：枚举刚回来时 m_viewMode 可能还是旧值，
+// 普通目录按默认视图兜底，避免分组在不该生效的视图里插标题。
+FileListView::ViewMode MainWindow::CurrentGroupingViewMode() const
+{
+    if (m_viewMode == FileListView::ViewMode::Details ||
+        m_viewMode == FileListView::ViewMode::List ||
+        m_viewMode == FileListView::ViewMode::Tiles)
+    {
+        return m_viewMode;
+    }
+    return DefaultViewModeForCurrentPath();
+}
+
+bool MainWindow::IsGroupingView(FileListView::ViewMode mode)
+{
+    return mode == FileListView::ViewMode::Details ||
+           mode == FileListView::ViewMode::List ||
+           mode == FileListView::ViewMode::Tiles;
+}
+
+bool MainWindow::IsGroupingApplicable() const
+{
+    if (m_groupBy == core::GroupBy::None)
+    {
+        return false;
+    }
+
+    const std::wstring& path = m_history.Current();
+    if (path.empty())
+    {
+        return false;
+    }
+
+    // 此电脑走自带的形态分组；压缩包内部是虚拟项；::/shell: 是虚拟命名空间，都不叠加自动分组
+    if (_wcsicmp(path.c_str(), shell::kThisPcPath) == 0)
+    {
+        return false;
+    }
+    if (m_currentIsContainer)
+    {
+        return false;
+    }
+    if (path.compare(0, 2, L"::") == 0 || path.compare(0, 6, L"shell:") == 0)
+    {
+        return false;
+    }
+
+    return shell::IsFileSystemPath(path);
+}
+
+// ============================================================================
+// 分组键计算（纯内存，不碰磁盘）
+// ============================================================================
+
+// 修改日期分段序号：0 今天 1 昨天 2 本周 3 本月 4 上个月 5 更早
+static int DateBucketOrder(const FILETIME& ft)
+{
+    const uint64_t v = FileTimeValue(ft);
+    if (v == 0)
+    {
+        return 5; // 取不到时间归「更早」
+    }
+
+    SYSTEMTIME nowSt = {};
+    ::GetLocalTime(&nowSt);
+
+    // 今天 0 点（本地时间转 FILETIME；比较两边用同一转换，时区偏移自动抵消）
+    SYSTEMTIME daySt = nowSt;
+    daySt.wHour = 0; daySt.wMinute = 0; daySt.wSecond = 0; daySt.wMilliseconds = 0;
+    FILETIME dayFt = {};
+    ::SystemTimeToFileTime(&daySt, &dayFt);
+    const uint64_t todayZero = FileTimeValue(dayFt);
+
+    if (v >= todayZero)
+    {
+        return 0; // 今天
+    }
+
+    // FILETIME 一天的 100ns 计数
+    const uint64_t oneDay = 86400ull * 10000000ull;
+
+    // 昨天 0 点：直接在 FILETIME 上减一天，避免把 wDay 减到 0 造成非法时间
+    if (v >= todayZero - oneDay)
+    {
+        return 1; // 昨天
+    }
+
+    // 本周一 0 点：周日回退 6 天，周一回退 0 天，其余回退 dow-1 天
+    const int dow = daySt.wDayOfWeek;              // 0 = 周日
+    const int backToMonday = (dow == 0 ? 6 : dow - 1);
+    if (v >= todayZero - static_cast<uint64_t>(backToMonday) * oneDay)
+    {
+        return 2; // 本周
+    }
+
+    // 本月 1 号 0 点
+    SYSTEMTIME monthSt = daySt;
+    monthSt.wDay = 1;
+    FILETIME monthFt = {};
+    ::SystemTimeToFileTime(&monthSt, &monthFt);
+    if (v >= FileTimeValue(monthFt))
+    {
+        return 3; // 本月
+    }
+
+    // 上个月 1 号：1 月要退到上一年 12 月，不能直接把 wMonth 减到 0
+    SYSTEMTIME prevSt = monthSt;
+    if (prevSt.wMonth == 1)
+    {
+        prevSt.wMonth = 12;
+        prevSt.wYear -= 1;
+    }
+    else
+    {
+        prevSt.wMonth -= 1;
+    }
+    FILETIME prevFt = {};
+    ::SystemTimeToFileTime(&prevSt, &prevFt);
+    if (v >= FileTimeValue(prevFt))
+    {
+        return 4; // 上个月
+    }
+
+    return 5; // 更早
+}
+
+static const wchar_t* kDateBucketName[] =
+    { L"今天", L"昨天", L"本周", L"本月", L"上个月", L"更早" };
+
+// 大小区间序号：0 0 字节 1 <1MB 2 1–100MB 3 100MB–1GB 4 >1GB
+static int SizeBucketOrder(uint64_t size)
+{
+    const uint64_t MB = 1024ull * 1024ull;
+    const uint64_t GB = 1024ull * 1024ull * 1024ull;
+    if (size == 0)   return 0;
+    if (size < MB)  return 1;
+    if (size < 100 * MB) return 2;
+    if (size < GB)  return 3;
+    return 4;
+}
+
+static const wchar_t* kSizeBucketName[] =
+    { L"0 字节", L"小于 1 MB", L"1 – 100 MB", L"100 MB – 1 GB", L"大于 1 GB" };
+
+// 名称首字母：ASCII 字母归 A–Z；汉字走拼音首字母（多音字取首个读音）；其余归「其它」
+static std::wstring NameInitialKey(const std::wstring& name)
+{
+    if (name.empty())
+    {
+        return L"其它";
+    }
+    const wchar_t ch = name[0];
+    if (ch >= L'A' && ch <= L'Z')
+    {
+        return std::wstring(1, ch);
+    }
+    if (ch >= L'a' && ch <= L'z')
+    {
+        return std::wstring(1, static_cast<wchar_t>(::towupper(ch)));
+    }
+
+    const unsigned int mask = core::PinyinInitialMask(ch);
+    if (mask != 0)
+    {
+        for (int bit = 0; bit < 26; ++bit)
+        {
+            if ((mask & (1u << bit)) != 0)
+            {
+                return std::wstring(1, static_cast<wchar_t>(L'A' + bit));
+            }
+        }
+    }
+    return L"其它";
+}
+
+struct ResolvedGroup
+{
+    std::wstring name;  // 组标题显示名
+    int          order; // 组间排序序号（类型分组不用，按文案自然序）
+};
+
+static ResolvedGroup ResolveGroupKey(const shell::ShellEntry& e, core::GroupBy by)
+{
+    switch (by)
+    {
+    case core::GroupBy::Type:
+        return { format::TypeText(e.fullPath, e.isFolder), 0 };
+
+    case core::GroupBy::Date:
+    {
+        const int o = DateBucketOrder(e.modified);
+        return { kDateBucketName[o], o };
+    }
+
+    case core::GroupBy::NameInitial:
+    {
+        const std::wstring key = NameInitialKey(e.name);
+        if (key == L"其它")
+        {
+            return { key, 26 }; // 其它固定排最后
+        }
+        return { key, key[0] - L'A' };
+    }
+
+    case core::GroupBy::Size:
+    {
+        const int o = SizeBucketOrder(e.size);
+        return { kSizeBucketName[o], o };
+    }
+
+    default:
+        return { L"", -1 };
+    }
+}
+
+void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow)
+{
+    if (m_groupBy == core::GroupBy::None)
+    {
+        return;
+    }
+
+    // 幂等：剔掉上次插的标题 / 占位格，只留真条目再重新分
+    std::vector<shell::ShellEntry> items;
+    items.reserve(entries.size());
+    for (auto& e : entries)
+    {
+        if (!e.isGroupHeader && !e.isSpacer)
+        {
+            items.push_back(std::move(e));
+        }
+    }
+
+    struct Group
+    {
+        std::wstring name;
+        int order = 0;
+        std::vector<shell::ShellEntry> items;
+    };
+    std::vector<Group> groups;
+    std::map<std::wstring, size_t> index;
+
+    for (auto& e : items)
+    {
+        const ResolvedGroup key = ResolveGroupKey(e, m_groupBy);
+        auto it = index.find(key.name);
+        if (it == index.end())
+        {
+            index[key.name] = groups.size();
+            groups.push_back(Group{ key.name, key.order, {} });
+            groups.back().items.push_back(std::move(e));
+        }
+        else
+        {
+            groups[it->second].items.push_back(std::move(e));
+        }
+    }
+
+    // 组间：先按预定序号，序号相同再按名称自然序
+    std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b)
+    {
+        if (a.order != b.order)
+        {
+            return a.order < b.order;
+        }
+        return ::StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+    });
+
+    if (perRow < 1)
+    {
+        perRow = 1;
+    }
+
+    std::vector<shell::ShellEntry> out;
+    out.reserve(entries.size() + groups.size() * static_cast<size_t>(perRow));
+
+    for (size_t gi = 0; gi < groups.size(); ++gi)
+    {
+        Group& g = groups[gi];
+
+        // 组标题：组名 (数量)
+        shell::ShellEntry header;
+        header.name = g.name + L" (" + std::to_wstring(g.items.size()) + L")";
+        header.isGroupHeader = true;
+        out.push_back(std::move(header));
+
+        // 平铺视图：标题只占一格，后面补占位格把这一行填满
+        for (int i = 1; i < perRow; ++i)
+        {
+            shell::ShellEntry spacer;
+            spacer.isSpacer = true;
+            out.push_back(std::move(spacer));
+        }
+
+        for (auto& e : g.items)
+        {
+            out.push_back(std::move(e));
+        }
+
+        // 非最后一组：组末没填满的行补占位格，否则下一组标题会挤到半行
+        if (gi + 1 < groups.size())
+        {
+            const int remainder =
+                static_cast<int>(g.items.size() % static_cast<size_t>(perRow));
+            for (int i = remainder; i < perRow; ++i)
+            {
+                shell::ShellEntry spacer;
+                spacer.isSpacer = true;
+                out.push_back(std::move(spacer));
+            }
+        }
+    }
+
+    entries = std::move(out);
+}
+
+void MainWindow::SetGroupByMode(core::GroupBy mode)
+{
+    if (m_groupBy == mode)
+    {
+        return;
+    }
+    m_groupBy = mode;
+    core::Settings::Instance().SetGroupByMode(mode);
+
+    // 不重扫磁盘：在当前结果上重排 + 重新聚合，整表刷新
+    ApplySortState();
 }
 
 void MainWindow::OnColumnClick(int column)
@@ -7867,6 +8232,26 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
 
     // 切到/切出平铺视图时，一行几格变了，「此电脑」的占位格要重补
     RefreshThisPcGrouping();
+
+    // 普通目录：按新视图重算分组。切到大/小图标等非分组视图时剔掉标题/占位，
+    // 退化为纯条目；切回详细/列表/平铺时再重新聚合插标题。此电脑走上面的
+    // RefreshThisPcGrouping，不在这一段重算。
+    if (IsGroupingApplicable())
+    {
+        // 重排前记下选中项和顶部行，SetResult 按行号恢复会错配，再按路径纠正一遍
+        const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
+        const std::wstring              topPath       = m_fileListView.GetTopItemPath();
+
+        const bool tiles = (mode == FileListView::ViewMode::Tiles);
+        SortAndGroupEntries(m_result->entries, tiles ? m_fileListView.TilesPerRow() : 1);
+        m_fileListView.SetResult(CurrentResult());
+
+        m_fileListView.SelectPaths(selectedPaths);
+        if (!topPath.empty())
+        {
+            m_fileListView.EnsureVisiblePath(topPath);
+        }
+    }
 }
 
 // ============================================================================
@@ -7914,6 +8299,9 @@ void MainWindow::RestoreSavedLayout()
         Logger::Info(L"恢复查看模式：" + std::to_wstring(savedView) +
                      (m_viewModeManual ? L"（用户选定）" : L"（自动）"));
     }
+
+    // ---- 分组依据（全局一份，重启记住）----
+    m_groupBy = settings.GroupByMode();
 }
 
 // ----------------------------------------------------------------------------
@@ -9332,15 +9720,14 @@ void MainWindow::OnEnumerationDone()
     // （zip 内部能剪能删，rar/7z 这类只读，菜单只给「打开 / 复制」）
     m_currentIsContainer    = result->isContainer;
 
-    // 按当前排序状态排一遍（默认名称升序）
+    // 按当前排序状态排一遍（默认名称升序）；分组生效时顺带聚合插标题
     // 2.4 卡顿排查：主线程各段计时，定位"窗口出来但内容卡住"堵在哪一段
     const auto tEnter = std::chrono::steady_clock::now();
 
-    std::sort(result->entries.begin(), result->entries.end(),
-              [this](const shell::ShellEntry& left, const shell::ShellEntry& right)
-              {
-                  return CompareEntries(left, right, m_sortColumn, m_sortAscending);
-              });
+    {
+        const bool tiles = (DefaultViewModeForCurrentPath() == FileListView::ViewMode::Tiles);
+        SortAndGroupEntries(result->entries, tiles ? m_fileListView.TilesPerRow() : 1);
+    }
     const auto tSort = std::chrono::steady_clock::now();
     m_fileListView.SetSortState(m_sortColumn, m_sortAscending);
 

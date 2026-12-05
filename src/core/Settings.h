@@ -115,6 +115,17 @@ enum class StartupLocation
     Custom     = 3,   // 用户自定义目录
 };
 
+// 列表「分组依据」：只对普通磁盘目录生效；None = 不分组，纯按列排序。
+// 分组是在数据里插标题行（虚拟模式不支持原生分组），不做折叠。
+enum class GroupBy
+{
+    None        = 0,  // 不分组
+    Type        = 1,  // 按类型列文案（扩展名 / 文件夹 / 快捷方式）分组
+    Date        = 2,  // 按修改日期分段：今天 / 昨天 / 本周 / 本月 / 上个月 / 更早
+    NameInitial = 3,  // 按名称首字母分组（汉字走拼音首字母，其余归「其它」）
+    Size        = 4,  // 按大小区间分组
+};
+
 // 重启恢复标签用：只记路径和视图/排序，不记选中和滚动
 struct TabSessionEntry
 {
@@ -312,6 +323,11 @@ public:
     bool ShowThumbnails() const { return m_showThumbnails; }
     void SetShowThumbnails(bool enabled) { m_showThumbnails = enabled; }
 
+    // ---------------- 列表分组依据（2.4 新增） ----------------
+    // 全局一份，重启记住；不按目录单独记忆。None = 不分组。
+    GroupBy GroupByMode() const { return m_groupBy; }
+    void    SetGroupByMode(GroupBy mode) { m_groupBy = mode; }
+
     // ---------------- 「打开方式」账本 ----------------
     const std::vector<OpenWithEntry>& OpenWithEntries() const { return m_openWith; }
 
@@ -376,6 +392,9 @@ private:
 
     // 缩略图：默认开；关闭时各档位一律显示普通图标，等价现状
     bool                      m_showThumbnails = true;
+
+    // 列表分组依据：默认不分组；全局一份，重启记住
+    GroupBy                   m_groupBy = GroupBy::None;
 
     // 「打开方式」账本（按扩展名分组）
     std::vector<OpenWithEntry> m_openWith;

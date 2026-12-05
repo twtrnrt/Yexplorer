@@ -1853,9 +1853,15 @@ std::vector<std::wstring> FileListView::GetSelectedPaths() const
 
     for (int index = 0; index < itemCount; ++index)
     {
+        const shell::ShellEntry& entry = m_result->entries[index];
+        // 标题行 / 占位格不可选中、也不参与路径收集（双保险，拦截在选中态变更那一步）
+        if (entry.isGroupHeader || entry.isSpacer)
+        {
+            continue;
+        }
         if ((ListView_GetItemState(m_hWnd, index, LVIS_SELECTED) & LVIS_SELECTED) != 0)
         {
-            paths.push_back(m_result->entries[index].fullPath);
+            paths.push_back(entry.fullPath);
         }
     }
 

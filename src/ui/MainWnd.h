@@ -113,6 +113,13 @@ static const int kCommandSortSize    = 3314;  // 按大小
 static const int kCommandSortAsc     = 3315;  // 升序
 static const int kCommandSortDesc    = 3316;  // 降序
 
+// 右键「分组依据 >」子菜单：无 / 类型 / 修改日期 / 名称首字母 / 大小
+static const int kCommandGroupNone       = 3321;  // 不分组
+static const int kCommandGroupType       = 3322;  // 按类型
+static const int kCommandGroupDate       = 3323;  // 按修改日期
+static const int kCommandGroupNameInitial= 3324;  // 按名称首字母
+static const int kCommandGroupSize       = 3325;  // 按大小
+
 // 重命名快捷键
 static const int kCommandRename     = 3109;  // F2
 
@@ -380,6 +387,7 @@ private:
     // 只负责把内容填进一个已经创建好的子菜单，不再自己往父菜单上挂
     void FillViewMenuContents(HMENU subMenu);
     void FillSortMenuContents(HMENU subMenu);
+    void FillGroupMenuContents(HMENU subMenu);  // 「分组依据」子菜单：当前分组键打勾
 
     // ---- 撤销 / 恢复（多级，和资源管理器一样 Ctrl+Z / Ctrl+Y）----
     //
@@ -577,7 +585,15 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void SortByColumn(int column);        // 按指定列排序：同列切方向，异列从升序开始
     void SetSortAscending(bool ascending); // 在当前列上设定升/降序
     void ApplySortState();       // 按当前列/方向重排并刷新表头箭头、整表
-    void SortEntries();          // 按当前排序状态排一遍数据
+    void SortEntries();          // 按当前排序状态排一遍数据（含分组聚合）
+    void SortAndGroupEntries(std::vector<shell::ShellEntry>& entries, int perRow);  // 剔标题/占位→排序→分组聚合（两处复用）
+
+    // ---- 分组依据（普通目录按类型/日期/首字母/大小分组）----
+    bool IsGroupingApplicable() const;                    // 当前目录是否允许分组（普通磁盘目录，排除此电脑/包内/虚拟项）
+    static bool IsGroupingView(FileListView::ViewMode mode);  // 分组只在详细/列表/平铺三个视图生效
+    FileListView::ViewMode CurrentGroupingViewMode() const;  // 分组应采用的视图（旧视图值用默认视图兜底）
+    void ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow);  // 聚合：按组键插标题行（平铺补占位格）
+    void SetGroupByMode(core::GroupBy mode);              // 切换分组依据：持久化 + 重建分组并刷新
 
     // ---- 重命名 ----
     void DoRename(size_t index, const std::wstring& newName);
@@ -1018,6 +1034,9 @@ private:
     // ---- 排序状态 ----
     int                                          m_sortColumn    = 0;      // 0 名称 1 日期 2 类型 3 大小
     bool                                         m_sortAscending = true;
+
+    // ---- 分组依据状态（全局一份，重启记住；None = 不分组）----
+    core::GroupBy                                m_groupBy       = core::GroupBy::None;
     bool                                         m_resultReady = false;
     double                                       m_elapsedMs   = 0.0;
     std::wstring                                 m_enumPath;

@@ -729,6 +729,11 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
         [this](HMENU sub) { FillSortMenuContents(sub); },
         !IsSortDisabledHere()));
 
+    // 「分组依据」：只在普通磁盘目录可用（此电脑 / 包内 / 虚拟命名空间由 IsGroupingApplicable 排除）
+    specs.push_back(MakeSubmenu(L"group", L"分组依据(&G)",
+        [this](HMENU sub) { FillGroupMenuContents(sub); },
+        IsGroupingApplicable()));
+
     specs.push_back(MakeItem(L"refresh", L"刷新(&R)", kCommandRefresh));
 
     const std::wstring currentPath = m_history.Current();
@@ -1340,6 +1345,34 @@ void MainWindow::FillSortMenuContents(HMENU subMenu)
                   kCommandSortAsc, L"升序(&A)");
     ::AppendMenuW(subMenu, MF_STRING | (!m_sortAscending ? MF_CHECKED : 0),
                   kCommandSortDesc, L"降序(&E)");
+}
+
+// ---------------------------------------------------------------------------
+// 「分组依据」子菜单内容
+//
+//   无 / 类型 / 修改日期 / 名称首字母 / 大小   当前分组键打勾
+//
+// 分组只在普通目录 + 详细/列表/平铺视图生效；菜单是否可用由
+// BuildBackgroundMenuSpecs 里的 available 控制。
+// ---------------------------------------------------------------------------
+void MainWindow::FillGroupMenuContents(HMENU subMenu)
+{
+    if (subMenu == nullptr)
+    {
+        return;
+    }
+
+    using core::GroupBy;
+    ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::None ? MF_CHECKED : 0),
+                  kCommandGroupNone, L"无(&N)");
+    ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Type ? MF_CHECKED : 0),
+                  kCommandGroupType, L"类型(&T)");
+    ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Date ? MF_CHECKED : 0),
+                  kCommandGroupDate, L"修改日期(&D)");
+    ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::NameInitial ? MF_CHECKED : 0),
+                  kCommandGroupNameInitial, L"名称首字母(&I)");
+    ::AppendMenuW(subMenu, MF_STRING | (m_groupBy == GroupBy::Size ? MF_CHECKED : 0),
+                  kCommandGroupSize, L"大小(&Z)");
 }
 
 // ----------------------------------------------------------------------------
