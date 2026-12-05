@@ -1760,12 +1760,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     // --------------------------------------------------------------
     // 回收站 Shell 命名空间变动通知（SHChangeNotifyRegister 回传）
     //
-    // 最小验证期：先记事件码；只有当前正停在回收站才排防抖刷新，普通目录不刷。
-    // wParam 是 SHCNE_* 事件号，lParam 带触发项信息（验证阶段先不解析）。
+    // wParam 是 SHCNE_* 事件号，lParam 带触发项信息（暂不解析）。
+    // 别处删文件进回收站 / 还原 / 清空：先撕掉回收站标签旧快照，切回去能重新枚举；
+    // 当前正停在回收站的，再排防抖刷新当前列表。普通目录有自己的目录监视器，不在这里刷。
     // --------------------------------------------------------------
     case WM_APP_SHELL_NOTIFY:
         Logger::Info(L"回收站通知：收到 Shell 变动事件码=" +
                      std::to_wstring(static_cast<long>(wParam)));
+        InvalidateRecycleBinTabCache();
         if (IsRecycleBinPath())
         {
             ::SetTimer(m_hWnd, kFolderChangeTimerId, kFolderChangeDelayMs, nullptr);
@@ -2187,6 +2189,10 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 
         // 删除不走重扫，当前目录内容已经变了：顺手清掉其他同目录标签的旧缓存（方案一）
         InvalidateOtherTabCaches(m_history.Current());
+
+        // 普通删除进了回收站：回收站标签那份旧快照一并撕掉，切回去重新枚举，
+        // 不用手动 F5。永久删除不进回收站，这里清缓存同样无害。
+        InvalidateRecycleBinTabCache();
         const auto tUiDone = std::chrono::steady_clock::now();
         Logger::Info(L"[删除计时] 回传摘行=" +
                      std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(tRmDone - tRm0).count()) +
@@ -3298,7 +3304,13 @@ void MainWindow::RestoreTab(size_t index)
     // 方案二：缓存是离开时的旧快照，先对一下目录时间戳。后台被别的程序/别的窗口
     // 增删过条目，时间戳对不上就撕掉旧缓存，切过去重新枚举；时间戳缺失或取不到
     // 磁盘信息时 TabCacheStillFresh 保守返回 true，不动缓存。
-    if (tab.cachedResult != nullptr && !TabCacheStillFresh(tab))
+    //
+    // 回收站是虚拟目录，读不到目录时间戳，上面的校验对它失效；这里单独判：回收
+    // 站标签不信任旧快照，切回一律重新枚举，否则别处删进来的项看不到、要手动 F5。
+    const bool isRecycleBinTab =
+        ::_wcsicmp(tab.path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+
+    if (tab.cachedResult != nullptr && (isRecycleBinTab || !TabCacheStillFresh(tab)))
     {
         tab.cachedResult.reset();
         tab.dirLastWrite = {};
@@ -3650,6 +3662,29 @@ void MainWindow::InvalidateOtherTabCaches(const std::wstring& dirPath)
         }
 
         if (::_wcsicmp(tab.path.c_str(), dirPath.c_str()) == 0)
+        {
+            tab.cachedResult.reset();
+            tab.dirLastWrite = {};
+        }
+    }
+}
+
+// 清掉回收站标签的旧条目缓存（见头文件注释）。回收站是虚拟目录，读不到目录
+// 时间戳，TabCacheStillFresh 拿不到戳就保守保留旧快照；别处删文件进回收站后，
+// 留着这份旧快照，切回标签就看不到新项，非得 F5。这里主动撕掉，切过去重枚举。
+void MainWindow::InvalidateRecycleBinTabCache()
+{
+    static const wchar_t* kBinPath = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+    for (size_t i = 0; i < m_tabs.size(); ++i)
+    {
+        TabState& tab = m_tabs[i];
+        if (tab.cachedResult == nullptr)
+        {
+            continue;
+        }
+
+        if (::_wcsicmp(tab.path.c_str(), kBinPath) == 0)
         {
             tab.cachedResult.reset();
             tab.dirLastWrite = {};

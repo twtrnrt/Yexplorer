@@ -818,6 +818,10 @@ private:
     // 只清条目缓存，选中/滚动位置/视图/排序等状态字段原样保留。
     void InvalidateOtherTabCaches(const std::wstring& dirPath);
 
+    // 清掉回收站标签的旧条目缓存：回收站是虚拟目录，读不到目录时间戳，新鲜度
+    // 校验失效，离开时的旧快照不能留；别处删文件进回收站后，切回标签要重新枚举。
+    void InvalidateRecycleBinTabCache();
+
     // 方案二：读取目录的最后写入时间（UTC）；路径无效或取不到时返回全 0。
     static FILETIME ReadDirLastWriteTime(const std::wstring& path);
 
