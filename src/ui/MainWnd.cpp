@@ -8007,7 +8007,8 @@ void MainWindow::SetGroupByMode(core::GroupBy mode)
         return;
     }
     m_groupBy = mode;
-    core::Settings::Instance().SetGroupByMode(mode);
+    // 按当前位置写回显示默认表；条目固定则只改内存不落盘
+    PersistDisplayGroup(mode);
 
     // 不重扫磁盘：在当前结果上重排 + 重新聚合，整表刷新
     ApplySortState();
@@ -8047,6 +8048,8 @@ void MainWindow::SortByColumn(int column)
     }
 
     ApplySortState();
+    // 按当前位置写回显示默认表；条目固定则只改内存不落盘
+    PersistDisplaySort(m_sortColumn, m_sortAscending);
 }
 
 void MainWindow::SetSortAscending(bool ascending)
@@ -8064,6 +8067,7 @@ void MainWindow::SetSortAscending(bool ascending)
 
     m_sortAscending = ascending;
     ApplySortState();
+    PersistDisplaySort(m_sortColumn, m_sortAscending);
 }
 
 // 按当前 m_sortColumn / m_sortAscending 重排数据，刷新表头箭头和整表，记日志
@@ -8127,6 +8131,9 @@ namespace
 // 所以前缀匹配就能把整片控制面板当成同一处。
 constexpr const wchar_t* kControlPanelRootPath = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}";
 
+// 回收站的解析名（和 ShellFolder.cpp 里那份一致）
+constexpr const wchar_t* kRecycleBinPath = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
+
 // 写进配置文件的位置标识。用固定英文而不是路径：
 // 以后路径写法（GUID、shell:: 前缀）改了，配置里的记录也不会失效。
 constexpr const wchar_t* kViewLocThisPc       = L"thispc";
@@ -8173,26 +8180,132 @@ FileListView::ViewMode MainWindow::DefaultViewModeForLocation(const std::wstring
     return FileListView::ViewMode::Tiles;
 }
 
-FileListView::ViewMode MainWindow::DefaultViewModeForCurrentPath() const
+// 取「下载」已知文件夹的真实路径；取不到返回 false
+static bool GetDownloadsFolderPath(std::wstring& outPath)
 {
-    const std::wstring path = m_history.Current();
-
-    // 1) 此电脑 / 控制面板：用它们自己的记忆，完全不看全局设置
-    const std::wstring locKey = ViewLocationKeyForPath(path);
-    if (!locKey.empty())
+    LPWSTR raw = nullptr;
+    if (FAILED(::SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &raw)) || raw == nullptr)
     {
-        return DefaultViewModeForLocation(locKey);
+        return false;
+    }
+    outPath.assign(raw);
+    ::CoTaskMemFree(raw);
+    while (outPath.size() > 3 &&
+           (outPath.back() == L'\\' || outPath.back() == L'/'))
+    {
+        outPath.pop_back();
+    }
+    return !outPath.empty();
+}
+
+std::wstring MainWindow::ResolveDisplayKey(const std::wstring& path) const
+{
+    if (path.empty())
+    {
+        return core::kDisplayKeyGlobal;
     }
 
-    // 2) 其它 Shell 命名空间里的东西（"::" 开头的解析名、shell:xxx、以及那个顶层桌面）
-    //    都算「系统文件夹」——这些地方系统默认是小图标视图。
-    const bool isShellNamespace = shell::IsTopDesktopPath(path) ||
-                                  path.compare(0, 2, L"::") == 0 ||
-                                  path.compare(0, 6, L"shell:") == 0;
+    if (::_wcsicmp(path.c_str(), shell::kThisPcPath) == 0)
+    {
+        return core::kDisplayKeyThisPc;
+    }
 
-    // 3) 普通磁盘目录 → 详细信息
-    return isShellNamespace ? FileListView::ViewMode::SmallIcon
-                            : FileListView::ViewMode::Details;
+    const std::wstring cpRoot(kControlPanelRootPath);
+    if (path.size() >= cpRoot.size() &&
+        ::_wcsnicmp(path.c_str(), cpRoot.c_str(), cpRoot.size()) == 0)
+    {
+        return core::kDisplayKeyControlPanel;
+    }
+
+    if (::_wcsicmp(path.c_str(), kRecycleBinPath) == 0)
+    {
+        return core::kDisplayKeyRecycleBin;
+    }
+
+    // 下载目录：精确匹配 Downloads 本身（子目录不继承）
+    std::wstring downloads;
+    if (GetDownloadsFolderPath(downloads) &&
+        ::_wcsicmp(path.c_str(), downloads.c_str()) == 0)
+    {
+        return core::kDisplayKeyDownloads;
+    }
+
+    // 自定义条目：真实路径精确匹配
+    const auto& table = core::Settings::Instance().DisplayDefaults();
+    for (const auto& e : table)
+    {
+        if (!e.builtin && ::_wcsicmp(e.key.c_str(), path.c_str()) == 0)
+        {
+            return e.key;
+        }
+    }
+
+    return core::kDisplayKeyGlobal;
+}
+
+const core::DisplayDefault* MainWindow::CurrentDisplayEntry() const
+{
+    const auto& settings = core::Settings::Instance();
+    const std::wstring key = ResolveDisplayKey(m_history.Current());
+    const core::DisplayDefault* e = settings.FindDisplayDefault(key);
+    if (e == nullptr)
+    {
+        e = settings.FindDisplayDefault(core::kDisplayKeyGlobal);
+    }
+    return e;
+}
+
+core::DisplayDefault* MainWindow::CurrentDisplayMutableEntry()
+{
+    auto& settings = core::Settings::Instance();
+    const std::wstring key = ResolveDisplayKey(m_history.Current());
+    core::DisplayDefault* e = settings.FindDisplayDefault(key);
+    if (e == nullptr)
+    {
+        e = settings.FindDisplayDefault(core::kDisplayKeyGlobal);
+    }
+    return e;
+}
+
+void MainWindow::PersistDisplayViewMode(int mode)
+{
+    core::DisplayDefault* e = CurrentDisplayMutableEntry();
+    if (e == nullptr || e->fixed)
+    {
+        return;  // 固定条目：右键改动只临时生效，不落盘
+    }
+    e->viewMode = mode;
+}
+
+void MainWindow::PersistDisplaySort(int column, bool ascending)
+{
+    core::DisplayDefault* e = CurrentDisplayMutableEntry();
+    if (e == nullptr || e->fixed)
+    {
+        return;
+    }
+    e->sortColumn    = column;
+    e->sortAscending = ascending;
+}
+
+void MainWindow::PersistDisplayGroup(core::GroupBy mode)
+{
+    core::DisplayDefault* e = CurrentDisplayMutableEntry();
+    if (e == nullptr || e->fixed)
+    {
+        return;
+    }
+    e->groupBy = static_cast<int>(mode);
+}
+
+FileListView::ViewMode MainWindow::DefaultViewModeForCurrentPath() const
+{
+    const core::DisplayDefault* entry = CurrentDisplayEntry();
+    if (entry == nullptr)
+    {
+        return FileListView::ViewMode::Details;
+    }
+    return static_cast<FileListView::ViewMode>(entry->viewMode);
 }
 
 void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoice)
@@ -8212,17 +8325,10 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
 
     if (modeIsUserChoice)
     {
-        // 用户从「查看」菜单亲手选的。记到哪儿取决于当前位置：
-        //   此电脑 / 控制面板 → 只记这一处，不动全局，也不影响另一处；
-        //   普通目录         → 锁住全局（原来那套行为完全不变）。
-        if (!locKey.empty())
-        {
-            core::Settings::Instance().SetLocationViewMode(locKey, static_cast<int>(mode));
-        }
-        else
-        {
-            m_viewModeManual = true;
-        }
+        // 用户从「查看」菜单亲手选的：按当前位置写回显示默认表；
+        // 条目固定则只改内存、不落盘（Persist 内部判断）。
+        PersistDisplayViewMode(static_cast<int>(mode));
+        m_viewModeManual = true;
     }
 
     m_fileListView.SetViewMode(mode);
@@ -8293,18 +8399,17 @@ void MainWindow::RestoreSavedLayout()
                      L"，大小=" + std::to_wstring(columns.size));
     }
 
-    // ---- 查看模式 ----
-    const int savedView = settings.ViewMode();
-    if (savedView >= 0 && savedView <= static_cast<int>(FileListView::ViewMode::Icon256))
+    // ---- 查看模式 / 排序 / 分组：先取全局条目作初始内存态 ----
+    // 进第一次目录时，进目录段会按当前位置的显示默认表再精确恢复一遍。
+    const core::DisplayDefault* globalEntry =
+        settings.FindDisplayDefault(core::kDisplayKeyGlobal);
+    if (globalEntry != nullptr)
     {
-        m_viewModeManual = settings.ViewModeManual();
-        ApplyViewMode(static_cast<FileListView::ViewMode>(savedView), false);
-        Logger::Info(L"恢复查看模式：" + std::to_wstring(savedView) +
-                     (m_viewModeManual ? L"（用户选定）" : L"（自动）"));
+        m_viewMode      = static_cast<FileListView::ViewMode>(globalEntry->viewMode);
+        m_sortColumn    = globalEntry->sortColumn;
+        m_sortAscending = globalEntry->sortAscending;
+        m_groupBy       = static_cast<core::GroupBy>(globalEntry->groupBy);
     }
-
-    // ---- 分组依据（全局一份，重启记住）----
-    m_groupBy = settings.GroupByMode();
 }
 
 // ----------------------------------------------------------------------------
@@ -8373,24 +8478,12 @@ void MainWindow::SaveWindowState()
     columns.valid = true;
     settings.SetColumns(columns);
 
-    // ---- 查看模式 ----
-    // 先看当前站在哪儿：此电脑 / 控制面板只更新它们自己那份，绝不写全局，
-    // 否则下次开普通文件夹也会跟着变成平铺或列表。
+    // ---- 查看 / 排序 / 分组：把当前位置的内存态同步进显示默认表 ----
+    // 固定条目不会被覆盖（Persist 内部判断）；表随 settings.Save() 一起落盘。
     const std::wstring current = m_history.Current();
-    const std::wstring viewLocKey = ViewLocationKeyForPath(current);
-    if (!viewLocKey.empty())
-    {
-        settings.SetLocationViewMode(viewLocKey, static_cast<int>(m_fileListView.CurrentViewMode()));
-
-        // 站在位置页的时候 m_viewMode 已经是位置页那份了，不能拿它当全局写。
-        // 全局那份用 m_globalViewMode（普通目录时记下的）；没记过就不写，
-        // 免得把位置页的视图顺手写进全局。
-        settings.SetViewMode(m_globalViewMode, m_viewModeManual);
-    }
-    else
-    {
-        settings.SetViewMode(static_cast<int>(m_fileListView.CurrentViewMode()), m_viewModeManual);
-    }
+    PersistDisplayViewMode(static_cast<int>(m_fileListView.CurrentViewMode()));
+    PersistDisplaySort(m_sortColumn, m_sortAscending);
+    PersistDisplayGroup(m_groupBy);
 
     // ---- 上次停留的目录 ----
     if (!current.empty())
@@ -9771,25 +9864,19 @@ void MainWindow::OnEnumerationDone()
 
     m_thisPcPerRow = thisPcPerRow;
 
-    // 进入/刷新目录时定一次视图：
-    //   此电脑 / 控制面板 → 永远用它们自己那份记忆（不受全局"用户选过"影响）
-    //   普通目录         → 用户手动选过就按他那套（从位置页回来时恢复到全局那份），
-    //                      没选过就按目录类型给默认
-    const std::wstring viewLocKey = ViewLocationKeyForPath(m_history.Current());
-    if (!viewLocKey.empty())
+    // 进入/刷新目录：按当前位置的显示默认表恢复 视图 / 排序 / 分组。
+    // 命中的条目 > 全局条目；表外不再有代码兜底默认。
+    const core::DisplayDefault* displayEntry = CurrentDisplayEntry();
+    if (displayEntry != nullptr)
+    {
+        m_sortColumn    = displayEntry->sortColumn;
+        m_sortAscending = displayEntry->sortAscending;
+        m_groupBy       = static_cast<core::GroupBy>(displayEntry->groupBy);
+        ApplyViewMode(static_cast<FileListView::ViewMode>(displayEntry->viewMode), false);
+    }
+    else
     {
         ApplyViewMode(DefaultViewModeForCurrentPath(), false);
-    }
-    else if (!m_viewModeManual)
-    {
-        ApplyViewMode(DefaultViewModeForCurrentPath(), false);
-    }
-    else if (m_globalViewMode >= 0 &&
-             static_cast<int>(m_viewMode) != m_globalViewMode)
-    {
-        // 刚从「此电脑」/「控制面板」出来：m_viewMode 还是那两处的模式，
-        // 要按普通目录自己的那份恢复，否则会被带跑。
-        ApplyViewMode(static_cast<FileListView::ViewMode>(m_globalViewMode), false);
     }
     const auto tView = std::chrono::steady_clock::now();
 

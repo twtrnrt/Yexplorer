@@ -126,6 +126,35 @@ enum class GroupBy
     Size        = 4,  // 按大小区间分组
 };
 
+// ----------------------------------------------------------------------------
+// 「位置显示默认」：某个位置单独一套 视图 / 排序 / 分组
+//
+// 一张表里每条对应一个位置：
+//   · 内置位置用固定英文 key（见下面 kDisplayKey* 常量）；
+//   · 用户在设置窗口里手动加的目录，key 就是它的真实路径。
+//
+// fixed（固定）= 勾上以后，在管理器里右键改查看 / 排序 / 分组只在本次会话
+// 临时生效，不回写本表；只有在设置窗口里改这条才真正存盘。不勾则右键改动
+// 直接记到这条上。
+// ----------------------------------------------------------------------------
+struct DisplayDefault
+{
+    std::wstring key;          // 位置标识：内置 key 或真实路径
+    int  viewMode      = 3;    // FileListView::ViewMode 整数；3 = 详细信息
+    int  sortColumn    = 0;    // 0 名称 1 日期 2 类型 3 大小
+    bool sortAscending = true;
+    int  groupBy       = 0;    // core::GroupBy 整数；0 = 不分组
+    bool fixed         = false; // 固定：右键改动不回写本表
+    bool builtin       = false; // 内置条目：设置界面里不可删除
+};
+
+// 内置位置的固定标识（不用路径：GUID / shell: 前缀写法以后改了，配置记录也不失效）
+constexpr const wchar_t* kDisplayKeyGlobal       = L"global";        // 兜底：没单独配的位置都套它
+constexpr const wchar_t* kDisplayKeyThisPc      = L"thispc";       // 此电脑
+constexpr const wchar_t* kDisplayKeyControlPanel = L"controlpanel"; // 控制面板
+constexpr const wchar_t* kDisplayKeyDownloads   = L"downloads";     // 下载
+constexpr const wchar_t* kDisplayKeyRecycleBin  = L"recyclebin";    // 回收站
+
 // 重启恢复标签用：只记路径和视图/排序，不记选中和滚动
 struct TabSessionEntry
 {
@@ -328,6 +357,17 @@ public:
     GroupBy GroupByMode() const { return m_groupBy; }
     void    SetGroupByMode(GroupBy mode) { m_groupBy = mode; }
 
+    // ---------------- 位置显示默认（视图 / 排序 / 分组，按位置记忆） ----------------
+    // 每条对应一个位置（内置或自定义目录）；进目录按表恢复，右键改动按固定开关决定是否回写。
+    const std::vector<DisplayDefault>& DisplayDefaults() const { return m_displayDefaults; }
+    std::vector<DisplayDefault>& MutableDisplayDefaults() { return m_displayDefaults; }
+    const DisplayDefault* FindDisplayDefault(const std::wstring& key) const;
+    DisplayDefault* FindDisplayDefault(const std::wstring& key);
+    // 按 key 覆盖已有条目；没有就追加。
+    void SetDisplayDefault(const DisplayDefault& item);
+    // 删除一条自定义条目（内置条目调用方不应删）。
+    void RemoveDisplayDefault(const std::wstring& key);
+
     // ---------------- 「打开方式」账本 ----------------
     const std::vector<OpenWithEntry>& OpenWithEntries() const { return m_openWith; }
 
@@ -395,6 +435,12 @@ private:
 
     // 列表分组依据：默认不分组；全局一份，重启记住
     GroupBy                   m_groupBy = GroupBy::None;
+
+    // 位置显示默认表：每条一个位置的 视图/排序/分组/固定 开关（见 DisplayDefault）
+    std::vector<DisplayDefault> m_displayDefaults;
+
+    // 补齐内置条目（全局 / 此电脑 / 控制面板 / 下载 / 回收站），缺哪条补哪条
+    void EnsureBuiltinDisplayDefaults();
 
     // 「打开方式」账本（按扩展名分组）
     std::vector<OpenWithEntry> m_openWith;

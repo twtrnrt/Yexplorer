@@ -24,6 +24,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 
+#include <algorithm>
+
 #include <fstream>
 #include <iterator>
 #include <wctype.h>
@@ -363,6 +365,65 @@ bool Settings::Load()
             m_groupBy = (groupBy >= 0 && groupBy <= static_cast<int>(GroupBy::Size))
                             ? static_cast<GroupBy>(groupBy)
                             : GroupBy::None;
+        }
+
+        // ---------------- 位置显示默认表（视图/排序/分组，按位置记忆） ----------------
+        // legacyDisplayTable = 配置里还没有这张表（老版本升级）：稍后把老的全局视图、
+        // 此电脑/控制面板单独视图、全局分组迁移进对应内置条目。
+        const bool legacyDisplayTable = !json.contains("displayDefaults");
+        if (json.contains("displayDefaults") && json["displayDefaults"].is_array())
+        {
+            for (const auto& one : json["displayDefaults"])
+            {
+                if (!one.is_object())
+                {
+                    continue;
+                }
+                DisplayDefault item;
+                item.key           = FromUtf8(one.value("key", std::string()));
+                if (item.key.empty())
+                {
+                    continue;
+                }
+                item.viewMode      = one.value("viewMode", 3);
+                item.sortColumn    = one.value("sortColumn", 0);
+                item.sortAscending = one.value("sortAscending", true);
+                item.groupBy       = one.value("groupBy", 0);
+                item.fixed         = one.value("fixed", false);
+                // builtin 不存盘，由内置 key 判定（见 EnsureBuiltinDisplayDefaults）
+                m_displayDefaults.push_back(std::move(item));
+            }
+        }
+
+        // 补齐内置条目（全局 / 此电脑 / 控制面板 / 下载 / 回收站），缺哪条补哪条
+        EnsureBuiltinDisplayDefaults();
+
+        if (legacyDisplayTable)
+        {
+            // 老全局视图 → 全局条目
+            if (m_viewMode >= 0)
+            {
+                if (DisplayDefault* g = FindDisplayDefault(kDisplayKeyGlobal))
+                {
+                    g->viewMode = m_viewMode;
+                }
+            }
+            // 老的此电脑 / 控制面板单独视图 → 对应内置条目
+            for (const auto& loc : m_viewByLocation)
+            {
+                if (DisplayDefault* e = FindDisplayDefault(loc.first))
+                {
+                    e->viewMode = loc.second;
+                }
+            }
+            // 老全局分组 → 全局条目
+            if (m_groupBy != GroupBy::None)
+            {
+                if (DisplayDefault* g = FindDisplayDefault(kDisplayKeyGlobal))
+                {
+                    g->groupBy = static_cast<int>(m_groupBy);
+                }
+            }
         }
 
         m_overlaySets.clear();
@@ -730,6 +791,25 @@ bool Settings::Save()
     {
         json["groupBy"] = static_cast<int>(m_groupBy);
     }
+
+    // 位置显示默认表：内置条目始终在，整表写回
+    if (!m_displayDefaults.empty())
+    {
+        nlohmann::json defaults = nlohmann::json::array();
+        for (const DisplayDefault& item : m_displayDefaults)
+        {
+            defaults.push_back({
+                {"key", ToUtf8(item.key)},
+                {"viewMode", item.viewMode},
+                {"sortColumn", item.sortColumn},
+                {"sortAscending", item.sortAscending},
+                {"groupBy", item.groupBy},
+                {"fixed", item.fixed},
+            });
+        }
+        json["displayDefaults"] = std::move(defaults);
+    }
+
     if (!m_overlaySets.empty())
     {
         nlohmann::json sets = nlohmann::json::array();
@@ -893,6 +973,114 @@ int Settings::LocationViewMode(const std::wstring& key) const
 void Settings::SetLocationViewMode(const std::wstring& key, int mode)
 {
     m_viewByLocation[key] = mode;
+}
+
+// ----------------------------------------------------------------------------
+// 位置显示默认表
+// ----------------------------------------------------------------------------
+
+// 内置位置标识：这些条目在设置界面里不可删除
+static bool IsBuiltinDisplayKey(const std::wstring& key)
+{
+    return key == kDisplayKeyGlobal || key == kDisplayKeyThisPc ||
+           key == kDisplayKeyControlPanel || key == kDisplayKeyDownloads ||
+           key == kDisplayKeyRecycleBin;
+}
+
+const DisplayDefault* Settings::FindDisplayDefault(const std::wstring& key) const
+{
+    for (const auto& item : m_displayDefaults)
+    {
+        if (::_wcsicmp(item.key.c_str(), key.c_str()) == 0)
+        {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+DisplayDefault* Settings::FindDisplayDefault(const std::wstring& key)
+{
+    for (auto& item : m_displayDefaults)
+    {
+        if (::_wcsicmp(item.key.c_str(), key.c_str()) == 0)
+        {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+void Settings::SetDisplayDefault(const DisplayDefault& item)
+{
+    for (auto& existing : m_displayDefaults)
+    {
+        if (::_wcsicmp(existing.key.c_str(), item.key.c_str()) == 0)
+        {
+            const bool wasBuiltin = existing.builtin;
+            existing = item;
+            existing.builtin = wasBuiltin || IsBuiltinDisplayKey(item.key);
+            return;
+        }
+    }
+
+    DisplayDefault added = item;
+    added.builtin = IsBuiltinDisplayKey(item.key);
+    m_displayDefaults.push_back(std::move(added));
+}
+
+void Settings::RemoveDisplayDefault(const std::wstring& key)
+{
+    if (IsBuiltinDisplayKey(key))
+    {
+        return;  // 内置条目不允许删
+    }
+    m_displayDefaults.erase(
+        std::remove_if(m_displayDefaults.begin(), m_displayDefaults.end(),
+            [&](const DisplayDefault& item) {
+                return ::_wcsicmp(item.key.c_str(), key.c_str()) == 0;
+            }),
+        m_displayDefaults.end());
+}
+
+void Settings::EnsureBuiltinDisplayDefaults()
+{
+    // 内置默认：每条初始的视图 / 排序 / 分组。
+    // 下载 = 按日期分组 + 日期逆序；回收站本轮维持现状（小图标、名称升序、不分组），
+    // 删除时间分组留到第二步再做。
+    struct BuiltinDefault
+    {
+        const wchar_t* key;
+        int  view;
+        int  sortCol;
+        bool asc;
+        int  group;
+    };
+    static const BuiltinDefault builtins[] =
+    {
+        { kDisplayKeyGlobal,        3, 0, true,  0 },  // 详细信息 / 名称升序 / 不分组
+        { kDisplayKeyThisPc,        4, 0, true,  0 },  // 平铺
+        { kDisplayKeyControlPanel,  4, 0, true,  0 },  // 平铺
+        { kDisplayKeyDownloads,     3, 1, false, 2 },  // 详细信息 / 日期逆序 / 按日期分组
+        { kDisplayKeyRecycleBin,    1, 0, true,  0 },  // 小图标 / 名称升序 / 不分组
+    };
+
+    for (const auto& b : builtins)
+    {
+        if (FindDisplayDefault(b.key) != nullptr)
+        {
+            continue;
+        }
+        DisplayDefault item;
+        item.key           = b.key;
+        item.viewMode      = b.view;
+        item.sortColumn    = b.sortCol;
+        item.sortAscending = b.asc;
+        item.groupBy       = b.group;
+        item.fixed         = false;
+        item.builtin       = true;
+        m_displayDefaults.push_back(std::move(item));
+    }
 }
 
 // ============================================================================

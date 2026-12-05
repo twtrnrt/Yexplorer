@@ -80,6 +80,9 @@ private:
     void RefreshOverlayControls();
     void OnOverlayConfigButton();
 
+    // 「默认显示方式」：打开位置视图/排序/分组记忆配置窗口
+    void OnDisplayDefaultsButton();
+
     // 「恢复/重置」按钮：弹选择框（仅恢复设置 / 清除所有痕迹），确认后执行
     void OnRestoreButton();
 
@@ -139,6 +142,9 @@ private:
 
     // 自定义右键菜单入口（原生按钮，点开 ContextMenuDialog）
     HWND  m_hCtxMenuButton = nullptr;
+
+    // 「默认显示方式」入口（原生按钮，点开 DisplayDefaultsDialog）
+    HWND  m_hDisplayButton = nullptr;
 
     HFONT m_font        = nullptr;
     HFONT m_fontTitle   = nullptr;

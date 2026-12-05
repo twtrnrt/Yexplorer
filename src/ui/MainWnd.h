@@ -672,6 +672,17 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 按"当前目录是什么类型"给出该用的默认视图
     FileListView::ViewMode DefaultViewModeForCurrentPath() const;
 
+    // ---- 位置显示默认表：视图 / 排序 / 分组按位置记忆 ----
+    // 路径 → 表 key（内置 key；普通目录未自定义时回 global）
+    std::wstring ResolveDisplayKey(const std::wstring& path) const;
+    // 当前目录对应的条目；找不到兜底全局
+    const core::DisplayDefault* CurrentDisplayEntry() const;
+    core::DisplayDefault* CurrentDisplayMutableEntry();
+    // 右键改动回写：条目固定则只改内存不落盘，否则写回对应条目
+    void PersistDisplayViewMode(int mode);
+    void PersistDisplaySort(int column, bool ascending);
+    void PersistDisplayGroup(core::GroupBy mode);
+
     // 独立记忆视图的位置（此电脑 / 控制面板）：
     // 是这类位置就返回它的内部标识，普通目录返回空串。
     // 判定只看路径字符串，不查注册表、不调 COM、不探测文件。

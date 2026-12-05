@@ -32,6 +32,7 @@
 #include "ui/BackgroundHost.h"
 #include "ui/FlatDraw.h"
 #include "ui/OverlaySettingsDialog.h"
+#include "ui/DisplayDefaultsDialog.h"
 #include "shell/ShellOverlay.h"
 
 namespace
@@ -64,6 +65,7 @@ const int kControlIdAddressRun      = 4022;
 const int kControlIdAllRegister    = 4023;
 const int kControlIdOverlayConfig  = 4024;
 const int kControlIdThumbnails      = 4025;
+const int kControlIdDisplayDefaults  = 4026;
 
 const COLORREF kBackgroundColor = RGB(255, 255, 255);
 const COLORREF kTitleColor      = RGB(32, 32, 32);
@@ -469,6 +471,19 @@ bool SettingsDialog::CreateDialogWindow()
                        reinterpret_cast<WPARAM>(m_font), TRUE);
     }
 
+    // 「默认显示方式」入口：原生按钮，点开位置视图/排序/分组记忆配置窗口
+    m_hDisplayButton = ::CreateWindowExW(
+        0, L"BUTTON", L"默认显示方式",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 10, 10, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kControlIdDisplayDefaults)),
+        ::GetModuleHandleW(nullptr), nullptr);
+    if (m_hDisplayButton != nullptr && m_font != nullptr)
+    {
+        ::SendMessageW(m_hDisplayButton, WM_SETFONT,
+                       reinterpret_cast<WPARAM>(m_font), TRUE);
+    }
+
     SetChecked(m_hCheck, core::Settings::Instance().MenuIcons());
     SetChecked(m_hCheckHidden, core::Settings::Instance().ShowHiddenFiles());
     SetChecked(m_hCheckSystem, core::Settings::Instance().ShowSystemFiles());
@@ -679,6 +694,9 @@ void SettingsDialog::Layout()
     // ---- 窗口：两项并排 ----
     ::MoveWindow(m_hCheckTabs,           leftX,  Scale(276), colW, rowHeight, TRUE);
     ::MoveWindow(m_hCheckSingleInstance, rightX, Scale(276), colW, rowHeight, TRUE);
+
+    // 「默认显示方式」：位置视图 / 排序 / 分组记忆配置入口
+    ::MoveWindow(m_hDisplayButton, leftX, Scale(304), colW, Scale(28), TRUE);
 
     // ---- 注册与集成：总开关放卡片标题行右侧，下面两列明细 ----
     const int allRegWidth = Scale(96);
@@ -1151,6 +1169,14 @@ void SettingsDialog::OnOverlayConfigButton()
     }
 }
 
+void SettingsDialog::OnDisplayDefaultsButton()
+{
+    // 打开「默认显示方式」配置窗口；确定后表已写回 Settings 并落盘，
+    // 主窗口下次进目录即按新表恢复，无需额外通知
+    ui::DisplayDefaultsDialog dialog(m_hWnd);
+    dialog.ShowModal();
+}
+
 bool SettingsDialog::RestoreSystemIntegration()
 {
     bool ok = true;
@@ -1428,6 +1454,12 @@ LRESULT SettingsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         {
             ui::ContextMenuDialog dialog(hWnd);
             dialog.ShowModal();
+            return 0;
+        }
+
+        if (controlId == kControlIdDisplayDefaults)
+        {
+            OnDisplayDefaultsButton();
             return 0;
         }
 

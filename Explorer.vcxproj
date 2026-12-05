@@ -184,6 +184,7 @@
     <ClCompile Include="src\ui\PasteProgressBar.cpp" />
     <ClCompile Include="src\ui\SettingsDialog.cpp" />
     <ClCompile Include="src\ui\OverlaySettingsDialog.cpp" />
+    <ClCompile Include="src\ui\DisplayDefaultsDialog.cpp" />
     <ClCompile Include="src\ui\BatchRenameDialog.cpp" />
     <ClCompile Include="src\ui\BatchRenameRules.cpp" />
     <ClCompile Include="src\ui\CustomWindow.cpp" />
@@ -237,6 +238,7 @@
     <ClInclude Include="src\ui\PasteProgressBar.h" />
     <ClInclude Include="src\ui\SettingsDialog.h" />
     <ClInclude Include="src\ui\OverlaySettingsDialog.h" />
+    <ClInclude Include="src\ui\DisplayDefaultsDialog.h" />
     <ClInclude Include="src\ui\BatchRenameDialog.h" />
     <ClInclude Include="src\ui\BatchRenameRules.h" />
     <ClInclude Include="src\ui\CustomWindow.h" />
