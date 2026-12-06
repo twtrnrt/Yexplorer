@@ -134,10 +134,35 @@ bool ContextMenuDialog::CreateDialogWindow()
     RECT rect = { 0, 0, Scale(kDialogWidth), Scale(kDialogHeight) };
     ::AdjustWindowRectEx(&rect, style, FALSE, WS_EX_DLGMODALFRAME);
 
+    const int width  = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+
+    // 取父窗矩形算居中；父窗为空时退回工作区居中
+    RECT ownerRect = {};
+    if (m_hOwner != nullptr)
+    {
+        ::GetWindowRect(m_hOwner, &ownerRect);
+    }
+
+    RECT workArea = {};
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    if (m_hOwner == nullptr)
+    {
+        ownerRect = workArea;
+    }
+
+    int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
+    int y = ownerRect.top  + ((ownerRect.bottom - ownerRect.top) - height) / 2;
+
+    // 夹到显示器工作区内，避免窗口弹出屏幕外
+    if (x + width > workArea.right)   { x = workArea.right - width; }
+    if (y + height > workArea.bottom) { y = workArea.bottom - height; }
+    if (x < workArea.left)            { x = workArea.left; }
+    if (y < workArea.top)             { y = workArea.top; }
+
     HWND hWnd = ::CreateWindowExW(
         WS_EX_DLGMODALFRAME, kClassName, L"自定义右键菜单", style,
-        CW_USEDEFAULT, CW_USEDEFAULT,
-        rect.right - rect.left, rect.bottom - rect.top,
+        x, y, width, height,
         m_hOwner, nullptr, ::GetModuleHandleW(nullptr), this);
     if (hWnd == nullptr) return false;
 
@@ -155,6 +180,12 @@ bool ContextMenuDialog::ShowModal()
     m_saved = false;
 
     if (!CreateDialogWindow()) return false;
+
+    // 先把窗口画出来：冷缓存探测要十几秒，若等进消息循环再画，窗口一直不出现，
+    // 看起来像软件卡死。这里先显示窗口并放一行扫描占位提示，再跑探测与列表填充。
+    ::ShowWindow(m_hWnd, SW_SHOW);
+    ::UpdateWindow(m_hWnd);
+    ShowScanningPlaceholder();
 
     // WinRAR 这类“只注册现代、但 CLSID 仍支持经典 IContextMenu”的应用，
     // 第一次打开设置时补一条经典 owner；结果写回 owner 缓存，后续不再探测。
@@ -767,6 +798,26 @@ void ContextMenuDialog::ReloadScene()
     }
 
     ReloadList();
+}
+
+void ContextMenuDialog::ShowScanningPlaceholder()
+{
+    if (m_hList == nullptr) return;
+
+    // 只插一行临时提示，不进 m_rows 数据模型；ReloadList() 会先清空再填真实列表。
+    LVITEMW item = {};
+    item.mask = LVIF_TEXT;
+    item.pszText = const_cast<wchar_t*>(L"正在扫描系统右键菜单，首次打开较慢，请稍候…");
+    const int index = static_cast<int>(::SendMessageW(
+        m_hList, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item)));
+    if (index >= 0)
+    {
+        LVITEMW note = {};
+        note.iSubItem = 1;
+        note.pszText = const_cast<wchar_t*>(L"扫描中");
+        ::SendMessageW(m_hList, LVM_SETITEMTEXTW, index,
+                       reinterpret_cast<LPARAM>(&note));
+    }
 }
 
 void ContextMenuDialog::ReloadList()

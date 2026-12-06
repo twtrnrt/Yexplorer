@@ -77,6 +77,8 @@ private:
 
     void ReloadScene();
     void ReloadList();
+    // 探测 / 列表构建期间在列表区放一行占位提示；ReloadList() 会清空重填。
+    void ShowScanningPlaceholder();
     void FillListItem(int index);
     int  InsertRow(int index, Row row);
     void RemoveRow(int index);
