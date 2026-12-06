@@ -57,7 +57,7 @@ const COLORREF kRowTextColor     = RGB(31, 35, 40);
 const COLORREF kHintTextColor    = RGB(96, 103, 111);
 const COLORREF kFrameColor       = RGB(232, 235, 239);
 
-const wchar_t* const kHintLabel = L"勾选「全部路径」外的目录不会询问对应处理器；白名单为空即不显示状态。";
+const wchar_t* const kHintLabel = L"勾选后所有目录都检测角标，不勾则仅检测已添加的目录，没添加则不检测。";
 const wchar_t* const kPriLabel  = L"优先级";
 const wchar_t* const kNameLabel = L"应用名";
 const wchar_t* const kScopeLabel = L"显示范围";
