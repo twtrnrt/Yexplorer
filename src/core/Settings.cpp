@@ -190,6 +190,9 @@ bool Settings::Load()
     {
         // 首次运行还没有配置文件，这是正常情况，不用记错误
         Logger::Info(L"没有配置文件，按空配置启动：" + path);
+        // 无配置文件分支同样要补齐内置显示默认（全局/此电脑/控制面板/下载/回收站），
+        // 否则这张表为空，默认显示方式弹窗左侧列表一片空白。
+        EnsureBuiltinDisplayDefaults();
         m_loaded = true;
         return true;
     }
@@ -519,6 +522,8 @@ bool Settings::Load()
 
         Logger::Error(L"配置文件解析失败，已改名留档：" + badPath + L"，原因：" +
                       FromUtf8(error.what()));
+        // 坏档同样补齐内置显示默认，避免默认显示方式弹窗列表空白。
+        EnsureBuiltinDisplayDefaults();
         m_loaded = true;
         return false;
     }
