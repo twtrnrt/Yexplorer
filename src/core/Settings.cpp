@@ -1050,8 +1050,10 @@ void Settings::RemoveDisplayDefault(const std::wstring& key)
 
 void Settings::EnsureBuiltinDisplayDefaults()
 {
-    // 内置默认：每条初始的视图 / 排序 / 分组。
+    // 内置默认：每条初始的视图 / 排序 / 分组 / 固定开关。
     // 下载、回收站 = 按日期分组 + 日期逆序（回收站取删除时间，最新删除在前）。
+    // 固定口径：全局不固定（在全局位置右键改动会自动记忆、回写本表）；其余位置
+    // 默认固定（右键改动只本次临时生效，不回写本表）。
     struct BuiltinDefault
     {
         const wchar_t* key;
@@ -1059,14 +1061,15 @@ void Settings::EnsureBuiltinDisplayDefaults()
         int  sortCol;
         bool asc;
         int  group;
+        bool fixed;
     };
     static const BuiltinDefault builtins[] =
     {
-        { kDisplayKeyGlobal,        3, 0, true,  0 },  // 详细信息 / 名称升序 / 不分组
-        { kDisplayKeyThisPc,        4, 0, true,  0 },  // 平铺
-        { kDisplayKeyControlPanel,  4, 0, true,  0 },  // 平铺
-        { kDisplayKeyDownloads,     3, 1, false, 2 },  // 详细信息 / 日期逆序 / 按日期分组
-        { kDisplayKeyRecycleBin,    3, 1, false, 2 },  // 详细信息 / 删除日期逆序 / 按删除日期分组
+        { kDisplayKeyGlobal,        3, 0, true,  0, false },  // 详细信息 / 名称升序 / 不分组 / 不固定
+        { kDisplayKeyThisPc,        4, 0, true,  0, true  },  // 平铺 / 固定
+        { kDisplayKeyControlPanel,  4, 0, true,  0, true  },  // 平铺 / 固定
+        { kDisplayKeyDownloads,     3, 1, false, 2, true  },  // 详细信息 / 日期逆序 / 按日期分组 / 固定
+        { kDisplayKeyRecycleBin,    3, 1, false, 2, true  },  // 详细信息 / 删除日期逆序 / 按删除日期分组 / 固定
     };
 
     for (const auto& b : builtins)
@@ -1081,7 +1084,7 @@ void Settings::EnsureBuiltinDisplayDefaults()
         item.sortColumn    = b.sortCol;
         item.sortAscending = b.asc;
         item.groupBy       = b.group;
-        item.fixed         = false;
+        item.fixed         = b.fixed;
         item.builtin       = true;
         m_displayDefaults.push_back(std::move(item));
     }

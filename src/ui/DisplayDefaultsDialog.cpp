@@ -257,7 +257,7 @@ void DisplayDefaultsDialog::CreateControls()
         ::SendMessageW(m_hList, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
     }
 
-    m_hFixed = ::CreateWindowExW(0, L"BUTTON", L"固定（右键改动不记）",
+    m_hFixed = ::CreateWindowExW(0, L"BUTTON", L"固定（自动记忆右键修改）",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 0, 0, m_hWnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdFixed)),
@@ -415,6 +415,22 @@ void DisplayDefaultsDialog::FillControlsFromSelection()
     ::EnableWindow(m_hSortColumn, !SortDisabledForKey(item->key));
     ::EnableWindow(m_hSortOrder,  !SortDisabledForKey(item->key));
     ::EnableWindow(m_hGroup,      !GroupDisabledForKey(item->key));
+
+    RefreshFixedLabel();
+}
+
+// 按固定勾选态刷新复选框括号说明：勾上=不记忆右键修改；不勾=自动记忆右键修改。
+void DisplayDefaultsDialog::RefreshFixedLabel()
+{
+    if (m_hFixed == nullptr)
+    {
+        return;
+    }
+
+    const bool has = m_selected >= 0 && m_selected < static_cast<int>(m_items.size());
+    const bool fixed = has && m_items[m_selected].fixed;
+    ::SetWindowTextW(m_hFixed, fixed ? L"固定（不记忆右键修改）"
+                                     : L"固定（自动记忆右键修改）");
 }
 
 void DisplayDefaultsDialog::SaveControlsToSelection()
@@ -525,7 +541,7 @@ void DisplayDefaultsDialog::AddCustomFolder()
     entry.sortColumn   = 0;   // 名称
     entry.sortAscending = true;
     entry.groupBy      = 0;   // 不分组
-    entry.fixed        = false;
+    entry.fixed        = true;  // 后加的自定义目录默认固定：右键改动只临时生效、不回写
     entry.builtin      = false;
     m_items.push_back(std::move(entry));
 
@@ -634,6 +650,7 @@ LRESULT DisplayDefaultsDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam,
 
         case IdFixed:
             SaveControlsToSelection();
+            RefreshFixedLabel();
             break;
 
         case IdView:

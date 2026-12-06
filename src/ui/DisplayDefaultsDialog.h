@@ -50,6 +50,7 @@ private:
     void ReloadList();                       // 工作副本 → 左侧列表
     void FillControlsFromSelection();        // 选中条目 → 右侧控件
     void SaveControlsToSelection();            // 右侧控件 → 选中条目
+    void RefreshFixedLabel();                // 按固定勾选态刷新复选框括号说明
 
     // 条目显示名（内置给中文名，自定义用路径）
     static std::wstring DisplayNameOf(const core::DisplayDefault& item);
