@@ -187,9 +187,17 @@ bool ContextMenuDialog::ShowModal()
     ::UpdateWindow(m_hWnd);
     ShowScanningPlaceholder();
 
-    // WinRAR 这类“只注册现代、但 CLSID 仍支持经典 IContextMenu”的应用，
-    // 第一次打开设置时补一条经典 owner；结果写回 owner 缓存，后续不再探测。
     HCURSOR oldCursor = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
+
+    // 第一趟：确保 owner 缓存已建（缓存为空时在这里走普查冷建）。
+    // 必须先建缓存，下面的经典补探才有对象可遍历；顺序反过来冷趟会空转、
+    // 经典条要等到第二次开窗才补。
+    (void)shell::CachedAppSourceRows();
+
+    // 第二趟：在刚建好的缓存上补经典回退——WinRAR 这类“只注册现代、但 CLSID
+    // 仍支持经典 IContextMenu”的应用，补一条经典 owner；结果写回 owner 缓存，
+    // 后续不再探测。有补录才失效应用行缓存，下面 ReloadScene 重读全部条目，
+    // 保证一次开窗列表就齐全。
     if (shell::EnsureClassicFallbacks())
     {
         shell::InvalidateAppSourceRows();
