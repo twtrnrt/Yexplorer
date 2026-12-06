@@ -155,6 +155,9 @@ static const UINT WM_APP_SHELL_NOTIFY = WM_APP + 11;
 // 起始路径
 static const wchar_t* kInitialPath = L"C:\\";
 
+// 回收站解析名（命名空间 GUID；ShellFolder.cpp 里有同值副本）
+constexpr const wchar_t* kRecycleBinPath = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
+
 // 日志里最多记多少条
 static const size_t kMaxLogItems = 100;
 
@@ -3308,7 +3311,7 @@ void MainWindow::RestoreTab(size_t index)
     // 回收站是虚拟目录，读不到目录时间戳，上面的校验对它失效；这里单独判：回收
     // 站标签不信任旧快照，切回一律重新枚举，否则别处删进来的项看不到、要手动 F5。
     const bool isRecycleBinTab =
-        ::_wcsicmp(tab.path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+        ::_wcsicmp(tab.path.c_str(), kRecycleBinPath) == 0;
 
     if (tab.cachedResult != nullptr && (isRecycleBinTab || !TabCacheStillFresh(tab)))
     {
@@ -3674,8 +3677,6 @@ void MainWindow::InvalidateOtherTabCaches(const std::wstring& dirPath)
 // 留着这份旧快照，切回标签就看不到新项，非得 F5。这里主动撕掉，切过去重枚举。
 void MainWindow::InvalidateRecycleBinTabCache()
 {
-    static const wchar_t* kBinPath = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
-
     for (size_t i = 0; i < m_tabs.size(); ++i)
     {
         TabState& tab = m_tabs[i];
@@ -3684,7 +3685,7 @@ void MainWindow::InvalidateRecycleBinTabCache()
             continue;
         }
 
-        if (::_wcsicmp(tab.path.c_str(), kBinPath) == 0)
+        if (::_wcsicmp(tab.path.c_str(), kRecycleBinPath) == 0)
         {
             tab.cachedResult.reset();
             tab.dirLastWrite = {};
@@ -6685,7 +6686,7 @@ void MainWindow::PerformUndo(bool fromKeyboard)
         {
             // 后台线程不能直接碰界面：PostMessage 回主线程，由主线程导航到本程序
             // 自己的回收站视图（不再另开系统资源管理器回收站窗口）。
-            auto* payload = new std::wstring(L"::{645FF040-5081-101B-9F08-00AA002F954E}");
+            auto* payload = new std::wstring(kRecycleBinPath);
             if (!::PostMessageW(owner, ui::kShellWindowNavigateMessage, 0,
                                 reinterpret_cast<LPARAM>(payload)))
             {
@@ -8045,7 +8046,7 @@ bool MainWindow::IsGroupingView(FileListView::ViewMode mode)
 bool MainWindow::IsRecycleBinPath() const
 {
     const std::wstring& path = m_history.Current();
-    return ::_wcsicmp(path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+    return ::_wcsicmp(path.c_str(), kRecycleBinPath) == 0;
 }
 
 // 目录是否适合叠加自动分组（不看当前选没选分组）：
@@ -8483,9 +8484,6 @@ namespace
 // 控制面板根（分类首页）。它下面的子项（含「所有控制面板项」）解析名都以它开头，
 // 所以前缀匹配就能把整片控制面板当成同一处。
 constexpr const wchar_t* kControlPanelRootPath = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}";
-
-// 回收站的解析名（和 ShellFolder.cpp 里那份一致）
-constexpr const wchar_t* kRecycleBinPath = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 // 写进配置文件的位置标识。用固定英文而不是路径：
 // 以后路径写法（GUID、shell:: 前缀）改了，配置里的记录也不会失效。

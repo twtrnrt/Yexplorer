@@ -592,8 +592,7 @@ void FileListView::ApplyFont()
 // 按当前路径刷新日期列表头文案：回收站显示「删除日期」，其余显示「修改日期」
 void FileListView::UpdateTimeHeaderForPath(const std::wstring& path)
 {
-    const bool recycleBin =
-        ::_wcsicmp(path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
+    const bool recycleBin = IsRecycleBinListViewPath(path);
     const std::wstring text = recycleBin ? L"删除日期" : L"修改日期";
     if (text == m_timeHeaderText)
     {
