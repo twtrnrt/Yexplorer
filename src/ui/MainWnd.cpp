@@ -1104,22 +1104,24 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_NCLBUTTONDOWN:
     {
-        if (wParam == HTMINBUTTON)
-        {
-            ::ShowWindow(m_hWnd, SW_MINIMIZE);
-            return 0;
-        }
-        if (wParam == HTMAXBUTTON)
-        {
-            ::ShowWindow(m_hWnd, ::IsZoomed(m_hWnd) ? SW_RESTORE : SW_MAXIMIZE);
-            return 0;
-        }
-        if (wParam == HTCLOSE)
-        {
-            ::PostMessageW(m_hWnd, WM_CLOSE, 0, 0);
-            return 0;
-        }
+        // 标题栏三按钮：按下只记候选并画加深态，松开仍停在按钮内才触发
+        int pressed = -1;
+        if (wParam == HTMINBUTTON)       { pressed = 0; }
+        else if (wParam == HTMAXBUTTON)  { pressed = 1; }
+        else if (wParam == HTCLOSE)      { pressed = 2; }
 
+        if (pressed >= 0)
+        {
+            m_windowButtonPressed = pressed;
+            const RECT* rect = (pressed == 0) ? &m_minButtonRect
+                             : (pressed == 1) ? &m_maxButtonRect
+                             : &m_closeButtonRect;
+            if (rect != nullptr && !::IsRectEmpty(rect))
+            {
+                ::InvalidateRect(m_hWnd, rect, FALSE);
+            }
+            return 0;
+        }
         break;
     }
 
@@ -1181,16 +1183,46 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     }
 
     case WM_NCLBUTTONUP:
+    {
         if (m_resizingWindow)
         {
             m_resizingWindow = false;
             ::ReleaseCapture();
             return 0;
         }
+
+        // 标题栏三按钮松开：仍停在原按钮内才触发，拖出松开不动作
+        if (m_windowButtonPressed >= 0)
+        {
+            const int pressed = m_windowButtonPressed;
+            m_windowButtonPressed = -1;
+
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ::ScreenToClient(m_hWnd, &pt);
+            const int inside = HitTestWindowButton(pt);
+
+            const RECT* rect = (pressed == 0) ? &m_minButtonRect
+                             : (pressed == 1) ? &m_maxButtonRect
+                             : &m_closeButtonRect;
+            if (rect != nullptr && !::IsRectEmpty(rect))
+            {
+                ::InvalidateRect(m_hWnd, rect, FALSE);
+            }
+
+            if (inside == pressed)
+            {
+                ActivateWindowButton(pressed);
+            }
+        }
         break;
+    }
 
     case WM_NCMOUSELEAVE:
         m_windowButtonTracking = false;
+        if (m_windowButtonPressed >= 0)
+        {
+            m_windowButtonPressed = -1;
+        }
         if (m_windowButtonHover != -1)
         {
             const int oldButton = m_windowButtonHover;
@@ -1386,7 +1418,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             {
                 if (closeButton)
                 {
-                    CloseTab(static_cast<size_t>(tabIndex));
+                    // 关闭 ×：按下只记候选并抓住鼠标，松开仍停在该 × 上才关标签
+                    m_closeTabPressed = tabIndex;
+                    ::SetCapture(m_hWnd);
+                    if (tabIndex < static_cast<int>(m_tabRects.size()))
+                    {
+                        ::InvalidateRect(m_hWnd, &m_tabRects[tabIndex], FALSE);
+                    }
                     return 0;
                 }
 
@@ -1539,6 +1577,29 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
 
+        // 关闭 × 松开：仍停在原来那个 × 上才关，拖出松开不动作
+        if (m_closeTabPressed >= 0)
+        {
+            const int candidate = m_closeTabPressed;
+            m_closeTabPressed = -1;
+            ::ReleaseCapture();
+
+            if (candidate >= 0 && candidate < static_cast<int>(m_tabRects.size()))
+            {
+                ::InvalidateRect(m_hWnd, &m_tabRects[candidate], FALSE);
+            }
+
+            POINT upPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            bool upClose = false;
+            const int upIndex = (upPt.y < TabBarHeight()) ? HitTestTab(upPt, upClose) : -1;
+
+            if (upIndex == candidate && upClose)
+            {
+                CloseTab(static_cast<size_t>(candidate));
+            }
+            return 0;
+        }
+
         if (m_tabDragIndex >= 0)
         {
             const int index = m_tabDragIndex;
@@ -1579,6 +1640,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         m_tabDragging = false;
         m_resizingWindow = false;
         m_middleTabCandidate = -1;
+        m_closeTabPressed = -1;
         break;
 
     // --------------------------------------------------------------
@@ -3815,10 +3877,29 @@ int MainWindow::HitTestWindowButton(POINT pt) const
     return -1;
 }
 
+void MainWindow::ActivateWindowButton(int button)
+{
+    switch (button)
+    {
+    case 0:  ::ShowWindow(m_hWnd, SW_MINIMIZE); break;
+    case 1:  ::ShowWindow(m_hWnd, ::IsZoomed(m_hWnd) ? SW_RESTORE : SW_MAXIMIZE); break;
+    case 2:  ::PostMessageW(m_hWnd, WM_CLOSE, 0, 0); break;
+    default: break;
+    }
+}
+
 void MainWindow::DrawWindowButtons(HDC dc)
 {
-    auto drawButtonBackground = [&](const RECT& rect, bool hovered)
+    auto drawButtonBackground = [&](const RECT& rect, bool hovered, bool pressed)
     {
+        if (pressed)
+        {
+            // 按下加深：比悬停浅灰再深一档
+            HBRUSH brush = ::CreateSolidBrush(RGB(206, 210, 216));
+            ::FillRect(dc, &rect, brush);
+            ::DeleteObject(brush);
+            return;
+        }
         if (!hovered)
         {
             return;
@@ -3828,9 +3909,9 @@ void MainWindow::DrawWindowButtons(HDC dc)
         ::DeleteObject(brush);
     };
 
-    drawButtonBackground(m_minButtonRect, m_windowButtonHover == 0);
-    drawButtonBackground(m_maxButtonRect, m_windowButtonHover == 1);
-    drawButtonBackground(m_closeButtonRect, m_windowButtonHover == 2);
+    drawButtonBackground(m_minButtonRect, m_windowButtonHover == 0, m_windowButtonPressed == 0);
+    drawButtonBackground(m_maxButtonRect, m_windowButtonHover == 1, m_windowButtonPressed == 1);
+    drawButtonBackground(m_closeButtonRect, m_windowButtonHover == 2, m_windowButtonPressed == 2);
 
     const COLORREF glyph = RGB(60, 66, 74);
     HPEN pen = ::CreatePen(PS_SOLID, Scale(1), glyph);
@@ -4065,11 +4146,13 @@ void MainWindow::DrawTabBar(HDC dc, const RECT& clientRect)
             closeColor = active ? RGB(165, 170, 176) : RGB(126, 132, 139);
         }
 
-        // 鼠标落在 × 上：灰色圆角矩形悬停底
-        if (hovered && m_tabHoverClose)
+        // 鼠标落在 × 上：灰色圆角矩形悬停底；按下时再加深一档
+        const bool closePressed = (static_cast<int>(i) == m_closeTabPressed);
+        if ((hovered && m_tabHoverClose) || closePressed)
         {
-            const COLORREF hoverFill = active ? RGB(232, 235, 239)
-                                              : RGB(208, 213, 219);
+            const COLORREF hoverFill = closePressed
+                ? (active ? RGB(214, 218, 223) : RGB(188, 194, 201))
+                : (active ? RGB(232, 235, 239) : RGB(208, 213, 219));
             HBRUSH closeHoverBrush = ::CreateSolidBrush(hoverFill);
             HPEN closeHoverPen = ::CreatePen(PS_SOLID, 1, hoverFill);
             HGDIOBJ oldBrush = ::SelectObject(dc, closeHoverBrush);

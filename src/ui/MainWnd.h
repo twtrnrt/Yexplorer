@@ -789,6 +789,7 @@ private:
     RECT                  m_closeButtonRect = {};
     int                   m_windowButtonHover = -1;
     bool                  m_windowButtonTracking = false;
+    int                   m_windowButtonPressed = -1;  // 标题栏三按钮按下候选（0 最小 / 1 最大 / 2 关闭），-1 无；松开仍在按钮内才触发
     bool                  m_resizingWindow = false;
     int                   m_resizeHit = 0;
     RECT                  m_resizeStartRect = {};
@@ -800,6 +801,7 @@ private:
     int                   m_tabDragIndex = -1;
     int                   m_tabDragStartX = 0;
     bool                  m_tabDragging = false;
+    int                   m_closeTabPressed = -1;  // 标签关闭 × 按下候选序号，-1 无；松开仍在该 × 上才关标签
 
     // 拖文件到标签栏：当前悬停的标签编号（-1 = 没有）。它同时作为标签栏拖放高亮依据；
     // 命中标签后起 300ms 定时器，到点才 ActivateTab，避免滑过误触。
@@ -837,6 +839,7 @@ private:
     void UpdateWindowResize();
     void DrawWindowButtons(HDC dc);
     int  HitTestWindowButton(POINT pt) const;
+    void ActivateWindowButton(int button);  // 0 最小化 / 1 最大化还原 / 2 关闭
     int  TabBarHeight() const
     {
         // 最大化时保持原来的 40px；普通窗口上移 7px

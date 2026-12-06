@@ -697,7 +697,8 @@ void SettingsDialog::Layout()
     const int btn3X = midX + col3W + colGap;
     ::MoveWindow(m_hCheckTabs,           leftX, Scale(276), col3W, rowHeight, TRUE);
     ::MoveWindow(m_hCheckSingleInstance, midX,  Scale(276), col3W, rowHeight, TRUE);
-    ::MoveWindow(m_hDisplayButton,      btn3X, Scale(276), col3W, btnHeight, TRUE);
+    // 按钮比复选框高 4px，顶边对齐时文字偏下；Y 上移 3px 与前两个复选框基线对齐
+    ::MoveWindow(m_hDisplayButton,      btn3X, Scale(273), col3W, btnHeight, TRUE);
 
     // ---- 注册与集成：总开关放卡片标题行右侧，下面两列明细 ----
     const int allRegWidth = Scale(96);
