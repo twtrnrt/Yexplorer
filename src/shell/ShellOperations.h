@@ -78,22 +78,9 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
                          HWND owner);
 
 // ----------------------------------------------------------------------------
-// 按「绝对 PIDL」删除（压缩包容器内部的项专用）
-//
-// 为什么必须单独做一条通道：容器里的项（C:\a.zip\inner.txt）磁盘上不存在，
-// 用路径字符串交给 Shell 是解析不出来的（实测：删除会失败，而且有过把
-// 整个压缩包误删的先例）。只有 PIDL 才能定位到容器内部的那一项。
-//
-// pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
-// ----------------------------------------------------------------------------
-HRESULT DeleteShellItemPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                             HWND owner);
-
-// ----------------------------------------------------------------------------
 // 按「绝对 PIDL」批量永久删除（回收站多选删除专用）
 //
-// 和 DeleteShellItemPidls 的区别：后者逐项调外壳 delete 动词，每项各自弹一次
-// 确认框；这里把整批 PIDL 造一个 IShellItemArray，交 IFileOperation::DeleteItems
+// 把整批 PIDL 造一个 IShellItemArray，交 IFileOperation::DeleteItems
 // 一次提交，整批只出一个进度。回收站命名空间项不挂原生确认框，删除前的批量确认
 // 由调用方（MainWnd.DoDelete）统一弹。
 // 不带 FOF_ALLOWUNDO：不进回收站、不可撤销，调用方不要压撤销栈。
@@ -104,21 +91,9 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
                            HWND owner);
 
 // ----------------------------------------------------------------------------
-// 按「绝对 PIDL」把回收站里的项还原回原位置（回收站右键「还原」专用）
-//
-// 走外壳右键还原动词（实测为 "undelete"，兼容旧名 "restore"），由 Shell 自己
-// 搬回删除前的原目录；和资源管理器回收站的「还原」按钮等价。不经过撤销栈。
-//
-// pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
-// ----------------------------------------------------------------------------
-HRESULT RestoreShellItemPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                               HWND owner);
-
-// ----------------------------------------------------------------------------
 // 按「绝对 PIDL」批量把回收站项还原回原位置（回收站右键「还原」专用）
 //
-// 和 RestoreShellItemPidls 的区别：后者逐项调外壳 undelete 动词，每项各弹一次
-// 进度；这里读每项的「原位置(DeletedFrom) + 原名」，把多个 MoveItem 攒进同一个
+// 读每项的「原位置(DeletedFrom) + 原名」，把多个 MoveItem 攒进同一个
 // IFileOperation，一次执行，整批只出一个进度框。不经过撤销栈。
 //
 // pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
