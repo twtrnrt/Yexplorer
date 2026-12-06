@@ -1281,23 +1281,12 @@ void SettingsDialog::PurgeAllTracesAndExit()
 
 void SettingsDialog::OnRestoreButton()
 {
-    // 第一弹：二选一。是=清除所有痕迹；否=不做任何改动。默认聚焦否，防误删
+    // 单弹确认：确定=撤销集成并清除全部痕迹后退出；取消=不做任何改动。默认聚焦取消，防误删
     const std::wstring prompt =
-        L"选择【是】删除本软件的所有使用痕迹包括设置、缓存、临时文件、日志等，"
-        L"只保留软件本体，选择【否】不作任何改动。";
-
-    const INT_PTR choice = ::MessageBoxW(m_hWnd, prompt.c_str(), L"恢复 / 重置",
-                                          MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-    if (choice != IDYES)
-    {
-        return;
-    }
-
-    // 第二弹：二次确认（清除不可恢复）
-    const std::wstring confirm =
-        L"将撤销系统集成，并删除配置、缓存、临时文件、日志等全部个人数据，只保留软件本体。\n"
+        L"将删除本软件的所有使用痕迹包括设置、缓存、临时文件、日志等，只保留软件本体！\n"
         L"此操作不可恢复，确定继续吗？";
-    if (::MessageBoxW(m_hWnd, confirm.c_str(), L"确认",
+
+    if (::MessageBoxW(m_hWnd, prompt.c_str(), L"恢复 / 重置",
                       MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
     {
         return;
