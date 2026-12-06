@@ -16,7 +16,7 @@
 //   │ ☐ 用 XXX 打开（手动）                                        │
 //   │ ☑ 属性                                                       │
 //   ├──────────────────────────────────────────────────────────────┤
-//   │ [添加程序…] [加分隔线] [改名…] [上移] [下移] [删除] [恢复默认] [确定] [取消] │
+//   │ [+ 添加程序] [- 删除] [↑] [↓] [+ 分隔线] [恢复默认]        [取消] [确定] │
 //   └──────────────────────────────────────────────────────────────┘
 //
 // 规则：
@@ -75,6 +75,25 @@ private:
     void Layout();
     void DrawHint(HDC dc);
 
+    // 底部自绘按钮（复用 FlatDraw 统一画法，与设置 / 批量重命名窗口同一风格）
+    struct FlatButton
+    {
+        UINT        id = 0;
+        std::wstring text;
+        RECT        rect = {};
+        bool        hot = false;      // 鼠标悬停
+        bool        pressed = false;  // 左键按下中
+        bool        primary = false;  // 蓝底主按钮（确定）
+    };
+    std::vector<FlatButton> m_buttons;
+    bool m_trackingLeave = false;
+
+    FlatButton* ButtonById(UINT id);
+    FlatButton* ButtonAt(POINT pt);
+    void DrawButton(HDC dc, FlatButton& btn);
+    void ActivateButton(UINT id);
+    int  MeasureButtonWidth(const std::wstring& text);
+
     void ReloadScene();
     void ReloadList();
     // 探测 / 列表构建期间在列表区放一行占位提示；ReloadList() 会清空重填。
@@ -127,15 +146,6 @@ private:
     HWND m_hCheckModern = nullptr;
     HWND m_hCheckHideBuiltin = nullptr;
     HWND m_hList = nullptr;
-    HWND m_hAddProgram = nullptr;
-    HWND m_hAddSeparator = nullptr;
-    HWND m_hRename = nullptr;
-    HWND m_hUp = nullptr;
-    HWND m_hDown = nullptr;
-    HWND m_hDelete = nullptr;
-    HWND m_hRestore = nullptr;
-    HWND m_hSave = nullptr;
-    HWND m_hCancel = nullptr;
     HWND m_hAliasEdit = nullptr;
     int  m_aliasRow = -1;
     HFONT m_font = nullptr;

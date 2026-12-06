@@ -9,8 +9,10 @@
 
 #include "core/Logger.h"
 #include "shell/MenuApps.h"
+#include "ui/FlatDraw.h"
 
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlwapi.h>
@@ -40,7 +42,6 @@ const int kIdSave       = 3008;
 const int kIdCancel     = 3009;
 const int kIdAddSeparator = 3010;
 const int kIdAliasEdit  = 3011;
-const int kIdRename     = 3012;
 const int kIdCheckClassic = 3013;  // 一键勾选全部场景的经典第三方项
 const int kIdCheckModern  = 3014;  // 一键勾选全部场景的现代第三方项
 const int kIdCheckHideBuiltin = 3015; // 设置界面隐藏内置项及其分隔线（不影响右键菜单）
@@ -226,18 +227,17 @@ void ContextMenuDialog::CreateControls()
     wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
     m_font = ::CreateFontIndirectW(&lf);
 
-    auto createButton = [&](const wchar_t* text, int id)
-    {
-        HWND control = ::CreateWindowExW(
-            0, L"BUTTON", text,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-            0, 0, 10, 10, m_hWnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
-        if (control != nullptr && m_font != nullptr)
-        {
-            ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
-        }
-        return control;
+    // 底部自绘按钮：前 6 个左组靠左，最后两个（取消 / 确定）右组靠右。
+    // 上移 / 下移用箭头字符；「确定」是蓝底主按钮。
+    m_buttons = {
+        { kIdAddProgram,    L"+ 添加程序", {}, false, false, false },
+        { kIdDelete,        L"- 删除",     {}, false, false, false },
+        { kIdUp,            L"↑",         {}, false, false, false },
+        { kIdDown,          L"↓",         {}, false, false, false },
+        { kIdAddSeparator,  L"+ 分隔线",  {}, false, false, false },
+        { kIdRestore,       L"恢复默认",   {}, false, false, false },
+        { kIdCancel,        L"取消",      {}, false, false, false },
+        { kIdSave,          L"确定",       {}, false, false, true  },
     };
 
     // 4 个场景选项卡（owner-draw 自绘，选中态由当前 m_scene 决定）
@@ -279,16 +279,6 @@ void ContextMenuDialog::CreateControls()
         0, 0, 10, 10, m_hWnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)), instance, nullptr);
 
-    m_hAddProgram = createButton(L"添加程序…", kIdAddProgram);
-    m_hAddSeparator = createButton(L"加分隔线", kIdAddSeparator);
-    m_hRename     = createButton(L"改名…", kIdRename);
-    m_hUp         = createButton(L"上移", kIdUp);
-    m_hDown       = createButton(L"下移", kIdDown);
-    m_hDelete     = createButton(L"删除", kIdDelete);
-    m_hRestore    = createButton(L"恢复默认", kIdRestore);
-    m_hSave       = createButton(L"确定", kIdSave);
-    m_hCancel     = createButton(L"取消", kIdCancel);
-
     LVCOLUMNW column = {};
     column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
     column.pszText = const_cast<wchar_t*>(L"菜单项");
@@ -311,9 +301,7 @@ void ContextMenuDialog::CreateControls()
 
     for (HWND control : { m_hSceneTabs[0], m_hSceneTabs[1], m_hSceneTabs[2],
                           m_hSceneTabs[3], m_hCheckClassic, m_hCheckModern,
-                          m_hCheckHideBuiltin, m_hList,
-                          m_hAddProgram, m_hAddSeparator, m_hRename, m_hUp, m_hDown,
-                          m_hDelete, m_hRestore, m_hSave, m_hCancel })
+                          m_hCheckHideBuiltin, m_hList })
     {
         if (control != nullptr && m_font != nullptr)
         {
@@ -333,7 +321,7 @@ void ContextMenuDialog::Layout()
     const int listTop = Scale(96);
     const int bottomY = static_cast<int>(client.bottom) - padding - buttonHeight;
     const int listHeight = std::max(Scale(180),
-                                    bottomY - listTop - buttonHeight - Scale(16));
+                                    bottomY - listTop - Scale(10));
 
     const int width = static_cast<int>(client.right) - padding * 2;
 
@@ -360,33 +348,33 @@ void ContextMenuDialog::Layout()
 
     ::MoveWindow(m_hList, padding, listTop, width, listHeight, TRUE);
 
-    int x = padding;
-    ::MoveWindow(m_hAddProgram, x, listTop + listHeight + Scale(10),
-                 Scale(116), buttonHeight, TRUE);
-    x += Scale(124);
-    ::MoveWindow(m_hUp, x, listTop + listHeight + Scale(10),
-                 Scale(64), buttonHeight, TRUE);
-    x += Scale(72);
-    ::MoveWindow(m_hDown, x, listTop + listHeight + Scale(10),
-                 Scale(64), buttonHeight, TRUE);
-    x += Scale(72);
-    ::MoveWindow(m_hDelete, x, listTop + listHeight + Scale(10),
-                 Scale(64), buttonHeight, TRUE);
-    x += Scale(72);
-    ::MoveWindow(m_hAddSeparator, x, listTop + listHeight + Scale(10),
-                 Scale(96), buttonHeight, TRUE);
-    x += Scale(104);
-    ::MoveWindow(m_hRename, x, listTop + listHeight + Scale(10),
-                 Scale(88), buttonHeight, TRUE);
-    x += Scale(96);
-    ::MoveWindow(m_hRestore, x, listTop + listHeight + Scale(10),
-                 Scale(96), buttonHeight, TRUE);
+    // ---- 底部一行：左组靠左依次排，取消 / 确定靠右 ----
+    const int btnGap = Scale(8);
+    const int arrowSize = Scale(30);
 
-    ::MoveWindow(m_hSave, static_cast<int>(client.right) - padding - Scale(88), bottomY,
-                 Scale(88), buttonHeight, TRUE);
-    ::MoveWindow(m_hCancel,
-                 static_cast<int>(client.right) - padding - Scale(88) - Scale(96), bottomY,
-                 Scale(88), buttonHeight, TRUE);
+    // 右组：确定（蓝底主按钮）贴最右，取消排在它左边
+    FlatButton* saveBtn = ButtonById(kIdSave);
+    FlatButton* cancelBtn = ButtonById(kIdCancel);
+    if (saveBtn != nullptr && cancelBtn != nullptr)
+    {
+        const int saveW = MeasureButtonWidth(saveBtn->text);
+        saveBtn->rect = { client.right - padding - saveW, bottomY,
+                          client.right - padding, bottomY + buttonHeight };
+        const int cancelW = MeasureButtonWidth(cancelBtn->text);
+        cancelBtn->rect = { saveBtn->rect.left - btnGap - cancelW, bottomY,
+                            saveBtn->rect.left - btnGap, bottomY + buttonHeight };
+    }
+
+    // 左组：按数组顺序从左排到「恢复默认」；上移 / 下移是 30×30 箭头方块
+    int leftX = padding;
+    for (FlatButton& btn : m_buttons)
+    {
+        if (btn.id == kIdSave || btn.id == kIdCancel) continue;
+        const bool isArrow = (btn.id == kIdUp || btn.id == kIdDown);
+        const int w = isArrow ? arrowSize : MeasureButtonWidth(btn.text);
+        btn.rect = { leftX, bottomY, leftX + w, bottomY + buttonHeight };
+        leftX += w + btnGap;
+    }
 }
 
 void ContextMenuDialog::DrawHint(HDC dc)
@@ -399,10 +387,75 @@ void ContextMenuDialog::DrawHint(HDC dc)
     ::SetTextColor(dc, kHintColor);
     HGDIOBJ oldFont = ::SelectObject(dc, m_font);
     ::DrawTextW(dc,
-                L"勾选要显示的项；列表顺序就是右键菜单里的顺序。"
-                L"第三方按应用+经典/现代平铺，默认不勾；括号只在设置里显示。",
+                L"勾选要显示的项，列表顺序就是右键菜单的顺序，"
+                L"内置项不建议修改，支持双击修改右键显示名。",
                 -1, &hint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     ::SelectObject(dc, oldFont);
+}
+
+// ----------------------------------------------------------------------------
+// 底部自绘按钮辅助
+// ----------------------------------------------------------------------------
+
+ContextMenuDialog::FlatButton* ContextMenuDialog::ButtonById(UINT id)
+{
+    for (FlatButton& btn : m_buttons)
+    {
+        if (btn.id == id) return &btn;
+    }
+    return nullptr;
+}
+
+ContextMenuDialog::FlatButton* ContextMenuDialog::ButtonAt(POINT pt)
+{
+    for (FlatButton& btn : m_buttons)
+    {
+        if (::PtInRect(&btn.rect, pt)) return &btn;
+    }
+    return nullptr;
+}
+
+void ContextMenuDialog::DrawButton(HDC dc, FlatButton& btn)
+{
+    ui::FlatButtonVisual visual;
+    visual.hot     = btn.hot;
+    visual.pressed = btn.pressed;
+    visual.primary = btn.primary;
+    visual.enabled = true;
+    ui::DrawFlatButton(dc, btn.rect, btn.text.c_str(), m_font, visual);
+}
+
+void ContextMenuDialog::ActivateButton(UINT id)
+{
+    switch (id)
+    {
+    case kIdAddProgram:   AddProgram(); break;
+    case kIdAddSeparator: AddSeparator(); break;
+    case kIdUp:          MoveRow(-1); break;
+    case kIdDown:        MoveRow(1); break;
+    case kIdDelete:      DeleteRow(); break;
+    case kIdRestore:     RestoreDefaults(); break;
+    case kIdSave:        Save(); break;
+    case kIdCancel:      Cancel(); break;
+    default: break;
+    }
+}
+
+int ContextMenuDialog::MeasureButtonWidth(const std::wstring& text)
+{
+    const int minWidth = Scale(76);
+    if (m_hWnd == nullptr || m_font == nullptr) return minWidth;
+
+    HDC dc = ::GetDC(m_hWnd);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_font);
+    SIZE size = {};
+    ::GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    ::SelectObject(dc, oldFont);
+    ::ReleaseDC(m_hWnd, dc);
+
+    // 文字宽 + 左右各 14px 余量；不低于最小宽度
+    const int textWidth = static_cast<int>(size.cx) + Scale(28);
+    return std::max(minWidth, textWidth);
 }
 
 // ============================================================================
@@ -1439,6 +1492,7 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         ::GetClientRect(hWnd, &rect);
         ::FillRect(dc, &rect, reinterpret_cast<HBRUSH>(::GetStockObject(WHITE_BRUSH)));
         DrawHint(dc);
+        for (FlatButton& btn : m_buttons) DrawButton(dc, btn);
         ::EndPaint(hWnd, &paint);
         return 0;
     }
@@ -1449,6 +1503,74 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         ::SetBkMode(dc, TRANSPARENT);
         ::SetTextColor(dc, RGB(31, 35, 40));
         return reinterpret_cast<LRESULT>(::GetStockObject(WHITE_BRUSH));
+    }
+
+    // ---- 底部自绘按钮：悬停 / 按下命中跟踪 ----
+    case WM_MOUSEMOVE:
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        FlatButton* over = ButtonAt(pt);
+        for (FlatButton& btn : m_buttons)
+        {
+            const bool hot = (&btn == over);
+            if (hot != btn.hot)
+            {
+                btn.hot = hot;
+                ::InvalidateRect(hWnd, &btn.rect, FALSE);
+            }
+        }
+
+        if (!m_trackingLeave)
+        {
+            TRACKMOUSEEVENT track = {};
+            track.cbSize    = sizeof(track);
+            track.dwFlags   = TME_LEAVE;
+            track.hwndTrack = hWnd;
+            ::TrackMouseEvent(&track);
+            m_trackingLeave = true;
+        }
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+    {
+        m_trackingLeave = false;
+        for (FlatButton& btn : m_buttons)
+        {
+            if (btn.hot || btn.pressed)
+            {
+                btn.hot = false;
+                btn.pressed = false;
+                ::InvalidateRect(hWnd, &btn.rect, FALSE);
+            }
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN:
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        FlatButton* btn = ButtonAt(pt);
+        if (btn != nullptr)
+        {
+            btn->pressed = true;
+            ::InvalidateRect(hWnd, &btn->rect, FALSE);
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONUP:
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        for (FlatButton& btn : m_buttons)
+        {
+            if (!btn.pressed) continue;
+            btn.pressed = false;
+            ::InvalidateRect(hWnd, &btn.rect, FALSE);
+            // 按下去后拖出按钮再松开，不触发
+            if (::PtInRect(&btn.rect, pt)) ActivateButton(btn.id);
+        }
+        return 0;
     }
 
     case kMsgCommitAlias:
@@ -1512,15 +1634,6 @@ LRESULT ContextMenuDialog::HandleMessage(HWND hWnd, UINT msg, WPARAM wParam, LPA
         case kIdCheckHideBuiltin:
             OnHideBuiltinChanged();
             break;
-        case kIdAddProgram: AddProgram(); break;
-        case kIdAddSeparator: AddSeparator(); break;
-        case kIdRename:     BeginAliasEdit(); break;
-        case kIdUp:         MoveRow(-1); break;
-        case kIdDown:       MoveRow(1); break;
-        case kIdDelete:     DeleteRow(); break;
-        case kIdRestore:    RestoreDefaults(); break;
-        case kIdSave:       Save(); break;
-        case kIdCancel:     Cancel(); break;
         default: break;
         }
         return 0;
