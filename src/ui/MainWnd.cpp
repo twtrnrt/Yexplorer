@@ -3890,28 +3890,31 @@ void MainWindow::ActivateWindowButton(int button)
 
 void MainWindow::DrawWindowButtons(HDC dc)
 {
-    auto drawButtonBackground = [&](const RECT& rect, bool hovered, bool pressed)
+    auto drawButtonBackground = [&](const RECT& rect, bool hovered, bool pressed, bool isClose)
     {
+        COLORREF bg;
         if (pressed)
         {
-            // 按下加深：比悬停浅灰再深一档
-            HBRUSH brush = ::CreateSolidBrush(RGB(206, 210, 216));
-            ::FillRect(dc, &rect, brush);
-            ::DeleteObject(brush);
-            return;
+            // 按下加深：关闭钮用深红，其余按钮比悬停浅灰再深一档
+            bg = isClose ? RGB(200, 64, 49) : RGB(206, 210, 216);
         }
-        if (!hovered)
+        else if (hovered)
+        {
+            // 悬停：关闭钮用系统同款红底，其余按钮浅灰
+            bg = isClose ? RGB(196, 43, 28) : RGB(226, 229, 233);
+        }
+        else
         {
             return;
         }
-        HBRUSH brush = ::CreateSolidBrush(RGB(226, 229, 233));
+        HBRUSH brush = ::CreateSolidBrush(bg);
         ::FillRect(dc, &rect, brush);
         ::DeleteObject(brush);
     };
 
-    drawButtonBackground(m_minButtonRect, m_windowButtonHover == 0, m_windowButtonPressed == 0);
-    drawButtonBackground(m_maxButtonRect, m_windowButtonHover == 1, m_windowButtonPressed == 1);
-    drawButtonBackground(m_closeButtonRect, m_windowButtonHover == 2, m_windowButtonPressed == 2);
+    drawButtonBackground(m_minButtonRect, m_windowButtonHover == 0, m_windowButtonPressed == 0, false);
+    drawButtonBackground(m_maxButtonRect, m_windowButtonHover == 1, m_windowButtonPressed == 1, false);
+    drawButtonBackground(m_closeButtonRect, m_windowButtonHover == 2, m_windowButtonPressed == 2, true);
 
     const COLORREF glyph = RGB(60, 66, 74);
     HPEN pen = ::CreatePen(PS_SOLID, Scale(1), glyph);
@@ -3948,8 +3951,13 @@ void MainWindow::DrawWindowButtons(HDC dc)
         }
     }
 
-    // 关闭
+    // 关闭：红底（悬停 / 按下）上 × 转白，平时仍是深灰
     {
+        const bool closeActive = (m_windowButtonHover == 2 || m_windowButtonPressed == 2);
+        HPEN closePen = ::CreatePen(PS_SOLID, Scale(1),
+                                    closeActive ? RGB(255, 255, 255) : glyph);
+        HGDIOBJ oldClosePen = ::SelectObject(dc, closePen);
+
         const int cx = (m_closeButtonRect.left + m_closeButtonRect.right) / 2;
         const int cy = (m_closeButtonRect.top + m_closeButtonRect.bottom) / 2;
         const int half = Scale(5);
@@ -3957,6 +3965,9 @@ void MainWindow::DrawWindowButtons(HDC dc)
         ::LineTo(dc, cx + half + 1, cy + half + 1);
         ::MoveToEx(dc, cx - half, cy + half, nullptr);
         ::LineTo(dc, cx + half + 1, cy - half - 1);
+
+        ::SelectObject(dc, oldClosePen);
+        ::DeleteObject(closePen);
     }
 
     ::SelectObject(dc, oldBrush);
@@ -4819,6 +4830,11 @@ void MainWindow::RefreshCurrentFolder()
     {
         return;
     }
+
+    // 重枚举前清掉当前目录的缩略图负缓存：早先偶发失败被永久拉黑的文件，
+    // 刷新时给一次重新提取的机会。成品缩略图与图标缓存保持不动。
+    m_iconCache.ClearThumbnailNegativeUnderPath(current);
+
     StartEnumeration(current);
 }
 

@@ -162,6 +162,14 @@ public:
     int GetThumbnailIndexAsync(const std::wstring& path, unsigned long long fileSize,
                                FILETIME modified, IconSize size);
 
+    // ------------------------------------------------------------------
+    // 刷新目录前调用：清掉该目录下「缩略图」的负缓存（内存表 + 磁盘 negative 文件）。
+    //
+    // 早先批量加载时偶发失败会被永久记成负缓存、不再重试；文件就绪后刷新一次，
+    // 清掉这些标记，让文件重新排队提取。已成功的成品缩略图保留不动；图标负缓存不动。
+    // ------------------------------------------------------------------
+    void ClearThumbnailNegativeUnderPath(const std::wstring& dir);
+
     // 全透明占位图标的索引（保留图标位，文字不会因为没图标而左移）
     int PlaceholderIndex(IconSize size = IconSize::Small) const;
 

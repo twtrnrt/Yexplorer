@@ -123,6 +123,15 @@ public:
     // ------------------------------------------------------------------
     void SweepIfOverBudget();
 
+    // ------------------------------------------------------------------
+    // 删掉「目录前缀」下属于该目录的负缓存条目（成品位图保留不动）。
+    //
+    // 用于刷新目录前：早先偶发失败被记成负缓存、永久不重试，文件就绪后
+    // 刷新一次应给它重新提取的机会。dirPrefix 需已小写并带尾部分隔符。
+    // 返回被删掉的 key 列表，便于上层同步清掉内存里的负缓存表。
+    // ------------------------------------------------------------------
+    std::vector<std::wstring> ClearNegativeUnderPath(Kind kind, const std::wstring& dirPrefix);
+
     // 诊断用：本进程累计命中 / 未命中次数
     long long HitCount() const { return m_hits; }
     long long MissCount() const { return m_misses; }

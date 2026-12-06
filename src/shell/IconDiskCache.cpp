@@ -679,6 +679,115 @@ void IconDiskCache::SweepIfOverBudget()
 }
 
 // ============================================================================
+// 按目录前缀清负缓存
+// ============================================================================
+
+std::vector<std::wstring> IconDiskCache::ClearNegativeUnderPath(
+    Kind kind, const std::wstring& dirPrefix)
+{
+    std::vector<std::wstring> removed;
+    if (m_root.empty() || dirPrefix.empty())
+    {
+        return removed;
+    }
+
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator iterator(
+        m_root, std::filesystem::directory_options::skip_permission_denied, error);
+
+    for (; !error && iterator != std::filesystem::recursive_directory_iterator(); iterator.increment(error))
+    {
+        if (error)
+        {
+            error.clear();
+            continue;
+        }
+
+        std::error_code itemError;
+        if (!iterator->is_regular_file(itemError) ||
+            iterator->path().extension() != L".icn")
+        {
+            itemError.clear();
+            continue;
+        }
+        itemError.clear();
+
+        const std::wstring filePath = iterator->path().wstring();
+
+        ScopedHandle file;
+        file.value = ::CreateFileW(filePath.c_str(),
+                                   GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr,
+                                   OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL,
+                                   nullptr);
+        if (!file.Valid())
+        {
+            continue;
+        }
+
+        BYTE header[kHeaderSize] = {};
+        if (!ReadAll(file.value, header, kHeaderSize))
+        {
+            continue;
+        }
+        if (std::memcmp(header, "YIC1", 4) != 0 || header[4] != static_cast<BYTE>(kind))
+        {
+            continue;
+        }
+        // 只清负缓存条目；已成功的成品位图原样保留
+        if ((header[5] & 0x01) == 0)
+        {
+            continue;
+        }
+
+        const unsigned int keyChars = GetU32(header + 12);
+        if (keyChars == 0 || keyChars > 32768)
+        {
+            continue;
+        }
+
+        std::wstring storedKey(keyChars, L'\0');
+        if (!ReadAll(file.value, &storedKey[0], static_cast<size_t>(keyChars) * sizeof(wchar_t)))
+        {
+            continue;
+        }
+
+        // key 形如 `<前缀>|<文件路径>|<大小>|<时间>|<边长>|v1`，取中间的路径段
+        const size_t firstPipe  = storedKey.find(L'|');
+        if (firstPipe == std::wstring::npos)
+        {
+            continue;
+        }
+        const size_t secondPipe = storedKey.find(L'|', firstPipe + 1);
+        if (secondPipe == std::wstring::npos)
+        {
+            continue;
+        }
+        const std::wstring pathSegment =
+            storedKey.substr(firstPipe + 1, secondPipe - firstPipe - 1);
+
+        // 前缀比对：dirPrefix 已带尾部分隔符，不会误命中同名相邻目录
+        if (pathSegment.compare(0, dirPrefix.size(), dirPrefix) != 0)
+        {
+            continue;
+        }
+
+        // Windows 上文件句柄开着不能删，先关掉再删
+        ::CloseHandle(file.value);
+        file.value = INVALID_HANDLE_VALUE;
+
+        if (::DeleteFileW(filePath.c_str()))
+        {
+            removed.push_back(std::move(storedKey));
+        }
+    }
+
+    return removed;
+}
+
+// ============================================================================
 // 计数
 // ============================================================================
 

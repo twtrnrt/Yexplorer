@@ -1050,6 +1050,73 @@ int IconCache::GetThumbnailIndexAsync(const std::wstring& path, unsigned long lo
     return -1;
 }
 
+void IconCache::ClearThumbnailNegativeUnderPath(const std::wstring& dir)
+{
+    if (dir.empty())
+    {
+        return;
+    }
+
+    // 归一化：小写 + 末尾补分隔符。缓存 key 里的路径是小写存的；补尾分隔符避免
+    // `X:\目录` 误匹配到 `X:\目录2` 这类同名相邻目录。
+    std::wstring prefix = Lowercase(dir);
+    if (prefix.empty())
+    {
+        return;
+    }
+    if (prefix.back() != L'\\')
+    {
+        prefix += L'\\';
+    }
+
+    // 1. 磁盘：删掉该目录下的缩略图 negative 文件，并回传被删的 key
+    std::vector<std::wstring> removedKeys;
+    if (m_thumbDiskCache != nullptr)
+    {
+        removedKeys = m_thumbDiskCache->ClearNegativeUnderPath(
+            IconDiskCache::Kind::Thumbnail, prefix);
+    }
+
+    // 2. 内存：清掉负缓存表里属于该目录的条目。
+    //    key 形如 `thumb|<路径>|<大小>|<时间>|<边长>|v1`，路径段已小写。
+    for (auto it = m_thumbNegativeKeys.begin(); it != m_thumbNegativeKeys.end(); )
+    {
+        const std::wstring& key = *it;
+        bool belongs = false;
+
+        const size_t firstPipe  = key.find(L'|');
+        if (firstPipe != std::wstring::npos)
+        {
+            const size_t secondPipe = key.find(L'|', firstPipe + 1);
+            if (secondPipe != std::wstring::npos)
+            {
+                const size_t pathStart = firstPipe + 1;
+                const size_t pathLen   = secondPipe - firstPipe - 1;
+                // 前缀匹配：只比较前 prefix.size() 个字符（与磁盘层写法一致）。
+                // 不能拿整条路径段和前缀做整体相等，否则路径段带文件名永远更长、
+                // 一条都匹配不上，内存负缓存就清不掉。
+                belongs = pathLen >= prefix.size() &&
+                          key.compare(pathStart, prefix.size(), prefix) == 0;
+            }
+        }
+
+        if (belongs)
+        {
+            it = m_thumbNegativeKeys.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    // 磁盘回传的 key 双保险：万一内存路径段比对有出入，也一并从内存表删掉
+    for (const std::wstring& key : removedKeys)
+    {
+        m_thumbNegativeKeys.erase(key);
+    }
+}
+
 int IconCache::PlaceholderIndex(IconSize size) const
 {
     switch (size)
@@ -1406,6 +1473,8 @@ bool IconCache::ConsumeReadyIcons()
             if (item.isThumbnail)
             {
                 m_thumbIndexCache[item.key] = index;
+                // 成功出图后摘掉同 key 的旧失败标记，避免旧负缓存把成品挡在后面
+                m_thumbNegativeKeys.erase(item.key);
             }
             else
             {
