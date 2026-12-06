@@ -1059,6 +1059,14 @@ void SettingsDialog::OnAllRegisterToggle()
 {
     // 已全勾 → 点击执行全还原；未全勾（含半选）→ 点击执行全注册
     const bool want = (GetCheck(m_hCheckAllRegister) != BST_CHECKED);
+
+    if (!want)
+    {
+        // 取消一键注册：走共用撤销流程（逐项状态判定，未部署不提权）
+        m_lastActionFailed = !TeardownSystemIntegration();
+        return;
+    }
+
     bool ok = true;
 
     // 四个注册集成项：已处于目标状态的跳过，避免重复注册/重复弹授权
@@ -1181,25 +1189,40 @@ void SettingsDialog::OnDisplayDefaultsButton()
     }
 }
 
-bool SettingsDialog::RestoreSystemIntegration()
+bool SettingsDialog::TeardownSystemIntegration()
 {
     bool ok = true;
+    core::Settings& settings = core::Settings::Instance();
 
     // 1. 停掉后台宿主进程（Win+E 钩子挂在宿主里，随进程退出一并卸载）
     ui::StopBackgroundHost();
 
-    // 2. 删开机自启注册表项（HKCU，不需要管理员）
+    // 2. 删开机自启注册表项（HKCU，不需要管理员）；本来就没写过也无害
     ok = shell::SetAutoStart(false) && ok;
 
-    // 3. 还原文件夹/磁盘的系统默认关联（按注册前的备份原值写回）
-    ok = shell::RestoreSystemFileManager() && ok;
+    // 3. 还原文件夹/磁盘的系统默认关联：只有当前是我们接管时才按备份写回
+    if (shell::IsDefaultFileManager())
+    {
+        ok = shell::RestoreSystemFileManager() && ok;
+    }
 
-    // 4. 一次 UAC 提权：删 System32 代理（认亲后才删）+ 删 Listary 插件
-    const bool elevatedOk = shell::ElevatedRunSelf(L"--restore-system", m_hWnd);
-    ok = elevatedOk && ok;
+    // 4. 提权项先做只读判定：代理是我们放的、或 Listary 插件已安装，才需要提权；
+    //    两者都没部署过时不弹 UAC。提权实例里代理认亲后才删、插件未装则跳过。
+    const shell::ProxyState proxyState = shell::QuerySystemProxyState();
+    const bool proxyOurs = (proxyState == shell::ProxyState::OursUpToDate ||
+                            proxyState == shell::ProxyState::OursOutdated);
+    const bool listaryPluginInstalled = shell::IsListaryPluginInstalled();
+
+    if (proxyOurs || listaryPluginInstalled)
+    {
+        ok = shell::ElevatedRunSelf(L"--restore-system", m_hWnd) && ok;
+    }
+    else
+    {
+        Logger::Info(L"撤销集成：代理与 Listary 插件均未部署，跳过提权");
+    }
 
     // 5. 三个集成开关置关并落盘；个人偏好（固定项/视图/账本等）不动
-    core::Settings& settings = core::Settings::Instance();
     settings.SetBackgroundStartup(false);
     settings.SetTakeOverWinE(false);
     settings.SetShellWindowIntegration(false);
@@ -1217,7 +1240,7 @@ void SettingsDialog::PurgeAllTracesAndExit()
     // 先标记：退出时不许再把内存配置写回即将被删掉的配置文件
     core::Settings::Instance().DiscardOnExit();
 
-    // 删除配置目录、自己的注册表键、解压缓存（软件本体不动）
+    // 删除配置目录、自己的注册表键、解压缓存、菜单枚举缓存等（软件本体不动）
     const bool cleaned = shell::DeleteAllUserTraces();
 
     // 关掉设置窗口（模态循环随即结束）
@@ -1226,6 +1249,18 @@ void SettingsDialog::PurgeAllTracesAndExit()
     // 通知后台宿主退出；若本进程就是宿主，StopBackground 会把热窗口的
     // 「关闭即隐藏」标志去掉，下面的 WM_CLOSE 走正常销毁退出
     ui::StopBackgroundHost();
+
+    // 全部清理成功后，再关闭日志句柄并删掉主程序日志；有失败则保留日志便于排查。
+    // 日志文件被 spdlog 句柄占用，不先 Shutdown 删不掉。
+    if (cleaned)
+    {
+        const std::wstring mainLog = Logger::FilePath();
+        Logger::Shutdown();
+        if (!mainLog.empty())
+        {
+            shell::DeleteFileIfPresent(mainLog);
+        }
+    }
 
     const std::wstring message = cleaned
         ? L"已清除本软件在电脑上的全部痕迹，重启后为全新状态。\n程序即将退出。"
@@ -1246,51 +1281,31 @@ void SettingsDialog::PurgeAllTracesAndExit()
 
 void SettingsDialog::OnRestoreButton()
 {
-    // 第一弹：选择恢复方式（是=仅恢复设置，否=清除所有痕迹，取消=放弃）
+    // 第一弹：二选一。是=清除所有痕迹；否=不做任何改动。默认聚焦否，防误删
     const std::wstring prompt =
-        L"请选择恢复方式：\n\n"
-        L"【是】仅恢复系统设置\n"
-        L"撤销默认文件管理器、System32 代理、Listary 插件、开机自启、Win+E 接管、"
-        L"Shell 窗口集成；保留固定项、视图记忆、打开方式账本等个人数据。\n\n"
-        L"【否】清除所有痕迹\n"
-        L"在上面这些之外，再删除本软件的配置、模板和缓存，只保留软件本体，"
-        L"重启后为全新状态。\n\n"
-        L"【取消】不做任何改动。";
+        L"选择【是】删除本软件的所有使用痕迹包括设置、缓存、临时文件、日志等，"
+        L"只保留软件本体，选择【否】不作任何改动。";
 
     const INT_PTR choice = ::MessageBoxW(m_hWnd, prompt.c_str(), L"恢复 / 重置",
-                                          MB_YESNOCANCEL | MB_ICONQUESTION);
-    if (choice == IDCANCEL)
+                                          MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (choice != IDYES)
     {
         return;
     }
 
-    const bool purgeAll = (choice == IDNO);
-
-    // 第二弹：二次确认
-    const std::wstring confirm = purgeAll
-        ? L"将撤销全部系统集成，并删除配置、模板和缓存等全部个人数据，只保留软件本体。\n"
-          L"此操作不可恢复，确定继续吗？"
-        : L"将撤销默认管理器、代理、Listary 插件、自启、Win+E 和 Shell 集成，"
-          L"个人数据保留。\n确定继续吗？";
-
-    const UINT confirmFlags = MB_OKCANCEL | (purgeAll ? MB_ICONWARNING : MB_ICONQUESTION);
-    if (::MessageBoxW(m_hWnd, confirm.c_str(), L"确认", confirmFlags) != IDOK)
+    // 第二弹：二次确认（清除不可恢复）
+    const std::wstring confirm =
+        L"将撤销系统集成，并删除配置、缓存、临时文件、日志等全部个人数据，只保留软件本体。\n"
+        L"此操作不可恢复，确定继续吗？";
+    if (::MessageBoxW(m_hWnd, confirm.c_str(), L"确认",
+                      MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
     {
         return;
     }
 
-    const bool systemOk = RestoreSystemIntegration();
-
-    if (purgeAll)
-    {
-        PurgeAllTracesAndExit();
-        return;
-    }
-
-    ::MessageBoxW(m_hWnd,
-                  systemOk ? L"系统设置已恢复。" : L"部分项目恢复失败，详情见日志文件。",
-                  L"恢复结果",
-                  systemOk ? MB_ICONINFORMATION | MB_OK : MB_ICONWARNING | MB_OK);
+    // 先撤销系统集成，再清全部痕迹并退出程序
+    TeardownSystemIntegration();
+    PurgeAllTracesAndExit();
 }
 
 void SettingsDialog::Draw(HDC dc)

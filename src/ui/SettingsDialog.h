@@ -86,14 +86,15 @@ private:
     // 「默认显示方式」：打开位置视图/排序/分组记忆配置窗口
     void OnDisplayDefaultsButton();
 
-    // 「恢复/重置」按钮：弹选择框（仅恢复设置 / 清除所有痕迹），确认后执行
+    // 「恢复/重置」按钮：弹二选一框（是=清除所有痕迹，否=不做改动），确认后执行
     void OnRestoreButton();
 
-    // 模式一：撤销对系统的全部集成改动（自启、默认关联、代理、Listary、
-    // 后台宿主、Win+E、Shell 窗口），保留个人数据。返回提权部分是否成功。
-    bool RestoreSystemIntegration();
+    // 撤销全部系统集成（默认关联、代理、Listary 插件、Shell 窗口、后台自启、
+    // Win+E）；逐项按真实状态跳过，代理/插件都未部署时不发起提权。
+    // 一键注册取消勾选、清除痕迹前的撤销共用本函数。返回是否全部成功。
+    bool TeardownSystemIntegration();
 
-    // 模式二：在模式一基础上删除全部个人痕迹，然后退出程序。
+    // 在撤销集成基础上删除全部个人痕迹，然后退出程序。
     void PurgeAllTracesAndExit();
 
     static bool IsChecked(HWND check);

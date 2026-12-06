@@ -22,14 +22,22 @@ namespace shell
 namespace
 {
 
+namespace fs = std::filesystem;
+
 // 配置目录名（与 core/Settings.cpp 里的 kConfigFolderName 一致）
 const wchar_t* kConfigFolderName = L"FileExplorer";
+
+// 后台宿主/代理日志目录（目录名是 Yexplorer，与图标缓存目录 FileExplorer 不同）
+const wchar_t* kLegacyLocalFolderName = L"Yexplorer";
 
 // 本软件在注册表里自己的地盘（默认管理器原值备份键就在这下面）
 const wchar_t* kRegistryRoot = L"Software\\FileExplorer";
 
 // 解压缓存临时根（与 shell/ContainerExtract.cpp 的 kTempRootName 一致）
 const wchar_t* kTempRootName = L"Yexp";
+
+// 菜单 owner 探测临时目录前缀（正常流程自删，崩溃才残留）
+const wchar_t* kProbeFolderPrefix = L"FileExplorer-owner-probe-";
 
 // 删除一个目录；不存在算成功。返回是否删干净了。
 bool RemoveDirectoryIfPresent(const std::wstring& path)
@@ -40,7 +48,7 @@ bool RemoveDirectoryIfPresent(const std::wstring& path)
     }
 
     std::error_code error;
-    std::filesystem::remove_all(path, error);
+    fs::remove_all(path, error);
     if (error)
     {
         Logger::Warn(L"痕迹清理：目录删除失败 " + path + L"，错误=" +
@@ -53,6 +61,30 @@ bool RemoveDirectoryIfPresent(const std::wstring& path)
 }
 
 } // namespace
+
+bool DeleteFileIfPresent(const std::wstring& filePath)
+{
+    if (filePath.empty())
+    {
+        return true;
+    }
+    if (::GetFileAttributesW(filePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        return true;   // 本来就没有
+    }
+
+    std::error_code error;
+    fs::remove(filePath, error);
+    if (error)
+    {
+        Logger::Warn(L"痕迹清理：文件删除失败 " + filePath + L"，错误=" +
+                     std::to_wstring(error.value()));
+        return false;
+    }
+
+    Logger::Info(L"痕迹清理：已删除文件 " + filePath);
+    return true;
+}
 
 bool DeleteAllUserTraces()
 {
@@ -82,17 +114,27 @@ bool DeleteAllUserTraces()
     // 这个目录是"成品缓存"（一个图标一个文件），不属于配置，但在本软件名下，
     // 选「清除所有痕迹」时必须一起删，否则重建后还会读到旧的图标。
     LPWSTR localAppData = nullptr;
+    std::wstring localAppDataDir;
     if (::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData) == S_OK &&
         localAppData != nullptr)
     {
-        const std::wstring localCacheDir = std::wstring(localAppData) + L"\\" + kConfigFolderName;
+        localAppDataDir = localAppData;
         ::CoTaskMemFree(localAppData);
+        const std::wstring localCacheDir = localAppDataDir + L"\\" + kConfigFolderName;
         ok = RemoveDirectoryIfPresent(localCacheDir) && ok;
     }
     else
     {
         Logger::Warn(L"痕迹清理：取不到 LocalAppData 目录，跳过图标缓存");
         ok = false;
+    }
+
+    // ---- 2b. %LOCALAPPDATA%\Yexplorer：后台宿主/代理 launcher.log ----
+    // 目录名与缓存目录不同，单独列一项，避免按 FileExplorer 名字漏掉。
+    if (!localAppDataDir.empty())
+    {
+        const std::wstring legacyDir = localAppDataDir + L"\\" + kLegacyLocalFolderName;
+        ok = RemoveDirectoryIfPresent(legacyDir) && ok;
     }
 
     // ---- 3. HKCU\Software\FileExplorer 整棵注册表键 ----
@@ -118,8 +160,34 @@ bool DeleteAllUserTraces()
         {
             tempRoot.push_back(L'\\');
         }
-        tempRoot += kTempRootName;
-        ok = RemoveDirectoryIfPresent(tempRoot) && ok;
+        const std::wstring cacheDir = tempRoot + kTempRootName;
+        ok = RemoveDirectoryIfPresent(cacheDir) && ok;
+
+        // ---- 5. %TEMP%\FileExplorer-owner-probe-* 菜单探测残留目录 ----
+        // 正常流程用完即删；这里兜底清扫崩溃残留。只匹配固定前缀，不误删其它临时目录。
+        std::error_code iterError;
+        fs::directory_iterator it(tempRoot, iterError);
+        if (!iterError)
+        {
+            const fs::directory_iterator end;
+            for (; it != end; it.increment(iterError))
+            {
+                if (iterError)
+                {
+                    break;
+                }
+                const std::wstring name = it->path().filename().wstring();
+                if (name.rfind(kProbeFolderPrefix, 0) != 0)
+                {
+                    continue;
+                }
+                ok = RemoveDirectoryIfPresent(it->path().wstring()) && ok;
+            }
+        }
+        else
+        {
+            Logger::Warn(L"痕迹清理：枚举临时目录失败，跳过 probe 残留清扫");
+        }
     }
     else
     {
