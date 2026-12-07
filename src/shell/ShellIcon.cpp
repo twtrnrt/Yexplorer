@@ -1069,19 +1069,13 @@ void IconCache::ClearThumbnailNegativeUnderPath(const std::wstring& dir)
         prefix += L'\\';
     }
 
-    // 1. 磁盘：删掉该目录下的缩略图 negative 文件，并回传被删的 key
-    std::vector<std::wstring> removedKeys;
-    if (m_thumbDiskCache != nullptr)
+    // 1. 先在内存负缓存表里收集属于该目录的 key。
+    //    内存一条都没有时直接返回，不递归扫磁盘缓存目录，省掉一次磁盘 IO；
+    //    磁盘上若有本次进程还没读到的遗留负缓存，会在后续查询时由
+    //    LoadThumbFromDisk 返回 -2 重新记回内存表，不影响正确性。
+    std::vector<std::wstring> memKeys;
+    for (const auto& key : m_thumbNegativeKeys)
     {
-        removedKeys = m_thumbDiskCache->ClearNegativeUnderPath(
-            IconDiskCache::Kind::Thumbnail, prefix);
-    }
-
-    // 2. 内存：清掉负缓存表里属于该目录的条目。
-    //    key 形如 `thumb|<路径>|<大小>|<时间>|<边长>|v1`，路径段已小写。
-    for (auto it = m_thumbNegativeKeys.begin(); it != m_thumbNegativeKeys.end(); )
-    {
-        const std::wstring& key = *it;
         bool belongs = false;
 
         const size_t firstPipe  = key.find(L'|');
@@ -1102,15 +1096,29 @@ void IconCache::ClearThumbnailNegativeUnderPath(const std::wstring& dir)
 
         if (belongs)
         {
-            it = m_thumbNegativeKeys.erase(it);
-        }
-        else
-        {
-            ++it;
+            memKeys.push_back(key);
         }
     }
 
-    // 磁盘回传的 key 双保险：万一内存路径段比对有出入，也一并从内存表删掉
+    // 内存没有该目录的负缓存：跳过磁盘扫描。
+    if (memKeys.empty())
+    {
+        return;
+    }
+
+    // 2. 内存确有该目录的负缓存，才去清磁盘 negative 文件，并回传被删的 key。
+    std::vector<std::wstring> removedKeys;
+    if (m_thumbDiskCache != nullptr)
+    {
+        removedKeys = m_thumbDiskCache->ClearNegativeUnderPath(
+            IconDiskCache::Kind::Thumbnail, prefix);
+    }
+
+    // 3. 删内存表条目；磁盘回传的 key 双保险：万一内存路径段比对有出入，也一并删掉。
+    for (const auto& key : memKeys)
+    {
+        m_thumbNegativeKeys.erase(key);
+    }
     for (const std::wstring& key : removedKeys)
     {
         m_thumbNegativeKeys.erase(key);
