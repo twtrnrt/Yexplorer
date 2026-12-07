@@ -262,6 +262,11 @@ private:
     bool ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
                               int& width, int& height);
 
+    // 工厂提取失败后的 WIC 自解码兜底：绕过 Shell 缩略图处理器，直接用 WIC 读
+    // 文件流解码（云占位重解析替身走不通处理器链路时靠这一级），等比贴进方形透明画布。
+    bool ExtractTaskImageWic(const IconTask& task, std::vector<BYTE>& pixels,
+                             int& width, int& height);
+
     // 组装缩略图缓存 key：路径 + 大小 + 修改时间 + 边长 + 版本
     std::wstring BuildThumbKey(const std::wstring& path, IconSize size,
                                unsigned long long fileSize, const FILETIME& modified) const;

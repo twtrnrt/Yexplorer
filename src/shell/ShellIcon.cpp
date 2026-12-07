@@ -16,9 +16,11 @@
 #include <shlobj.h>      // SHParseDisplayName（虚拟项取图标要靠它换成 PIDL）
 #include <shlwapi.h>
 #include <shobjidl.h>     // IShellItemImageFactory（缩略图按边长取位图）
+#include <wincodec.h>     // WIC（工厂提取失败时的自解码兜底）
 
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "propsys.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace
 {
@@ -1327,10 +1329,147 @@ bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
     return true;
 }
 
+// ----------------------------------------------------------------------------
+// WIC 自解码兜底：绕开 Shell 缩略图处理器，直接用 WIC 打开文件流解码。
+// 云占位重解析替身走不通处理器链路、但图片字节本身可解时，靠这一级出图。
+// 输出口径与工厂分支一致：side×side 透明画布，BGRA，内容等比居中。
+// ----------------------------------------------------------------------------
+bool IconCache::ExtractTaskImageWic(const IconTask& task, std::vector<BYTE>& pixels,
+                                     int& width, int& height)
+{
+    if (task.path.empty())
+    {
+        return false;
+    }
+
+    const int side = SideOf(task.size);
+
+    wil::com_ptr<IWICImagingFactory> wicFactory;
+    HRESULT hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&wicFactory));
+    if (FAILED(hr) || !wicFactory)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IWICBitmapDecoder> decoder;
+    hr = wicFactory->CreateDecoderFromFilename(task.path.c_str(), nullptr, GENERIC_READ,
+                                               WICDecodeMetadataCacheOnLoad, &decoder);
+    if (FAILED(hr) || !decoder)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IWICBitmapFrameDecode> frame;
+    hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr) || !frame)
+    {
+        return false;
+    }
+
+    // 原始像素宽高：等比缩放要按它算，不能像菜单图标那样硬压成正方形。
+    UINT origW = 0;
+    UINT origH = 0;
+    frame->GetSize(&origW, &origH);
+    if (origW == 0 || origH == 0)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IWICFormatConverter> converter;
+    hr = wicFactory->CreateFormatConverter(&converter);
+    if (FAILED(hr) || !converter)
+    {
+        return false;
+    }
+    hr = converter->Initialize(frame.get(), GUID_WICPixelFormat32bppBGRA,
+                                WICBitmapDitherTypeNone, nullptr, 0.0,
+                                WICBitmapPaletteTypeCustom);
+    if (FAILED(hr))
+    {
+        return false;
+    }
+
+    // 等比缩放进 side×side 方框；图比方框小则不放大，保持原尺寸。
+    double scale = 1.0;
+    if (origW > static_cast<UINT>(side) || origH > static_cast<UINT>(side))
+    {
+        scale = std::min(static_cast<double>(side) / origW,
+                         static_cast<double>(side) / origH);
+    }
+    const int newW = std::max(1, std::min(side, static_cast<int>(origW * scale + 0.5)));
+    const int newH = std::max(1, std::min(side, static_cast<int>(origH * scale + 0.5)));
+
+    wil::com_ptr<IWICBitmapScaler> scaler;
+    hr = wicFactory->CreateBitmapScaler(&scaler);
+    if (FAILED(hr) || !scaler)
+    {
+        return false;
+    }
+    hr = scaler->Initialize(converter.get(), static_cast<UINT>(newW),
+                            static_cast<UINT>(newH), WICBitmapInterpolationModeHighQualityCubic);
+    if (FAILED(hr))
+    {
+        return false;
+    }
+
+    const UINT stride = static_cast<UINT>(newW) * 4;
+    std::vector<BYTE> srcPixels(static_cast<size_t>(newW) * newH * 4u, 0);
+    hr = scaler->CopyPixels(nullptr, stride, static_cast<UINT>(srcPixels.size()),
+                            srcPixels.data());
+    if (FAILED(hr))
+    {
+        return false;
+    }
+
+    // 整图 alpha 全 0（24 位 / 无透明通道）按不透明补齐；带 alpha 的源原样保留。
+    bool hasAlpha = false;
+    for (size_t index = 3; index < srcPixels.size(); index += 4)
+    {
+        if (srcPixels[index] != 0)
+        {
+            hasAlpha = true;
+            break;
+        }
+    }
+    if (!hasAlpha)
+    {
+        for (size_t index = 3; index < srcPixels.size(); index += 4)
+        {
+            srcPixels[index] = 255;
+        }
+    }
+
+    // 贴进 side×side 透明画布居中，摆位口径与工厂分支一致。
+    std::vector<BYTE> canvasPixels(static_cast<size_t>(side) * side * 4u, 0);
+    const int dx = (side - newW) / 2;
+    const int dy = (side - newH) / 2;
+    for (int y = 0; y < newH; ++y)
+    {
+        const BYTE* srcRow = srcPixels.data() + static_cast<size_t>(y) * newW * 4;
+        BYTE*       dstRow = canvasPixels.data() +
+                             (static_cast<size_t>(dy + y) * side + dx) * 4;
+        std::memcpy(dstRow, srcRow, static_cast<size_t>(newW) * 4);
+    }
+
+    width  = side;
+    height = side;
+    pixels = std::move(canvasPixels);
+    return true;
+}
+
 bool IconCache::ExtractTaskThumbnail(const IconTask& task, std::vector<BYTE>& pixels,
                                      int& width, int& height)
 {
-    return ExtractTaskImage(task, true, pixels, width, height);
+    // 第一级：先走 Shell 工厂（能复用系统已沉淀的缩略图缓存）。
+    if (ExtractTaskImage(task, true, pixels, width, height))
+    {
+        return true;
+    }
+
+    // 第二级：工厂取不到（云占位重解析替身这类处理器链路不通的情况），
+    // 再用 WIC 直接读文件流自解码；仍失败才回退负缓存。
+    return ExtractTaskImageWic(task, pixels, width, height);
 }
 
 void IconCache::WorkerMain()
