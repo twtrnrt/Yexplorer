@@ -152,6 +152,18 @@ public:
                           FILETIME modified, IconSize size = IconSize::Small);
 
     // ------------------------------------------------------------------
+    // 异步取「虚拟命名空间项」的大档图标（96/128/256）
+    //
+    // 背景：虚拟项手里有绝对 PIDL，但大档列表是程序自建的，不能把系统图像列表
+    // 的槽位号塞进去（两套编号对不上会串成别人的图标）。这里把 PIDL 交后台，
+    // 由工厂按请求边长取位图、追加进自建大列表，返回自建槽位索引。
+    //   parsingName 仅用于拼缓存 key 和兜底解析；建对象优先用 pidl。
+    // 返回口径同 GetIconIndexAsync：>=0 命中，-1 排队中先用占位，0 取不到。
+    // ------------------------------------------------------------------
+    int GetIconIndexAsyncByPidl(const std::vector<unsigned char>& pidl,
+                                const std::wstring& parsingName, IconSize size);
+
+    // ------------------------------------------------------------------
     // 异步取「缩略图」索引（2.4 新增）
     //
     // 只对注册成可出缩略图的位图格式调用（格式表见 ShellIcon.cpp 匿名命名空间）。
@@ -232,6 +244,11 @@ private:
         std::wstring path;
         IconSize     size = IconSize::Small;
         bool         isThumbnail = false;   // true=缩略图位图任务；false=图标 HICON 任务
+        // 绝对 PIDL 字节：纯虚拟项（控制面板子项、此电脑等）解析名回不去 Shell，
+        // 后台必须靠它建 IShellItem；物理文件/文件夹留空，按 path 解析即可。
+        std::vector<unsigned char> pidl;
+        // true=虚拟项图标只存内存、不写磁盘缓存（没有大小/修改时间可做失效 key）。
+        bool         noDisk = false;
     };
 
     // 后台取好的结果，交给界面线程处理（界面线程负责塞图像列表）
@@ -279,6 +296,10 @@ private:
     // 组装缓存 key：路径 + 文件大小 + 修改时间 + 边长 + 版本
     std::wstring BuildDiskKey(const std::wstring& path, IconSize size,
                               unsigned long long fileSize, const FILETIME& modified) const;
+
+    // 组装虚拟命名空间项的图标 key：解析名优先，取不到用 PIDL 字节哈希；只带边长。
+    std::wstring BuildNsKey(const std::wstring& parsingName,
+                            const std::vector<unsigned char>& pidl, IconSize size) const;
 
     // 该尺寸的图标往哪张图像列表里追加
     HIMAGELIST TargetImageList(IconSize size) const;

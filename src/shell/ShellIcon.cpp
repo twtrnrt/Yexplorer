@@ -769,6 +769,41 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
     return key;
 }
 
+// 虚拟命名空间项的图标 key：这类项没有大小/修改时间，不能套用 file| 的失效口径。
+// 标识优先用解析名；解析名取不到（个别深嵌套对象）就对 PIDL 字节做 FNV-1a 64 哈希。
+std::wstring IconCache::BuildNsKey(const std::wstring& parsingName,
+                                   const std::vector<unsigned char>& pidl, IconSize size) const
+{
+    const int side = SideOf(size);
+
+    // PIDL 末段哈希兜底：同一父容器下若有同名子项，绝对解析路径会相同，
+    // 光靠解析名分不出来；用 PIDL 字节做 FNV-1a 64 哈希追加在后面区分。
+    unsigned long long hash = 14695981039346656037ULL;   // FNV-1a 64 初始值
+    for (unsigned char b : pidl)
+    {
+        hash ^= b;
+        hash *= 1099511628211ULL;
+    }
+    wchar_t hex[32] = {};
+    ::swprintf_s(hex, L"%016llx", hash);
+
+    std::wstring ident;
+    if (!parsingName.empty())
+    {
+        ident = L"p|" + Lowercase(parsingName) + L"#" + hex;
+    }
+    else
+    {
+        ident = L"i|" + std::wstring(hex);
+    }
+
+    std::wstring key = L"ns|";
+    key += ident;
+    key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
+    key += L"|v1";
+    return key;
+}
+
 // 缩略图缓存 key：和图标 key 同口径，只换前缀和种类；文件被替换（大小/时间变）自动失效。
 std::wstring IconCache::BuildThumbKey(const std::wstring& path, IconSize size,
                                      unsigned long long fileSize, const FILETIME& modified) const
@@ -973,6 +1008,57 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
             task.key  = key;
             task.path = normalized;
             task.size = size;
+            m_taskQueue.push_back(std::move(task));
+        }
+    }
+    m_workerSignal.notify_one();
+    return -1;
+}
+
+int IconCache::GetIconIndexAsyncByPidl(const std::vector<unsigned char>& pidl,
+                                       const std::wstring& parsingName, IconSize size)
+{
+    if (!m_initialized || pidl.empty())
+    {
+        return 0;
+    }
+
+    // 只服务 96/128/256 大档；16/48 仍走 GetIconIndexByPidl 的系统图像列表通道，
+    // 那两套列表里系统槽位号是有效的，不需要自建列表转换。
+    if (size != IconSize::Extra96 && size != IconSize::Extra128 && size != IconSize::Extra256)
+    {
+        return 0;
+    }
+
+    const std::wstring key = BuildNsKey(parsingName, pidl, size);
+
+    // 1. 本次运行取过（自建大列表槽位索引）
+    auto memory = m_diskIndexCache.find(key);
+    if (memory != m_diskIndexCache.end())
+    {
+        return memory->second;
+    }
+
+    // 2. 确认取不到：回退默认图标，避免每次刷新都重试
+    if (m_diskNegativeKeys.find(key) != m_diskNegativeKeys.end())
+    {
+        return 0;
+    }
+
+    // 虚拟项没有大小/修改时间，不读磁盘图标缓存，直接入队后台提取。
+    EnsureWorkerStarted();
+    {
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        if (m_pendingKeys.find(key) == m_pendingKeys.end() && m_taskQueue.size() < 512)
+        {
+            m_pendingKeys.insert(key);
+
+            IconTask task;
+            task.key    = key;
+            task.path   = parsingName;
+            task.size   = size;
+            task.pidl   = pidl;
+            task.noDisk = true;   // 只存内存，不写磁盘缓存
             m_taskQueue.push_back(std::move(task));
         }
     }
@@ -1221,13 +1307,28 @@ bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
 bool IconCache::ExtractTaskImage(const IconTask& task, bool thumbnail,
                                  std::vector<BYTE>& pixels, int& width, int& height)
 {
-    if (task.path.empty())
+    if (task.path.empty() && task.pidl.empty())
     {
         return false;
     }
 
     wil::com_ptr<IShellItem> item;
-    HRESULT hr = ::SHCreateItemFromParsingName(task.path.c_str(), nullptr, IID_PPV_ARGS(&item));
+    HRESULT hr;
+    if (!task.pidl.empty())
+    {
+        // 虚拟项：解析名回不去 Shell，优先用绝对 PIDL 建对象（PIDL 字节在任务里已拷贝）
+        auto abs = reinterpret_cast<PCIDLIST_ABSOLUTE>(const_cast<unsigned char*>(task.pidl.data()));
+        hr = ::SHCreateItemFromIDList(abs, IID_PPV_ARGS(&item));
+        // PIDL 失效时再退一步：解析名若还能用，按名字建对象救一把
+        if (FAILED(hr) && !task.path.empty())
+        {
+            hr = ::SHCreateItemFromParsingName(task.path.c_str(), nullptr, IID_PPV_ARGS(&item));
+        }
+    }
+    else
+    {
+        hr = ::SHCreateItemFromParsingName(task.path.c_str(), nullptr, IID_PPV_ARGS(&item));
+    }
     if (FAILED(hr) || item == nullptr)
     {
         return false;
@@ -1511,12 +1612,13 @@ void IconCache::WorkerMain()
         m_extractCount.fetch_add(1);
         m_extractTotalMs.fetch_add(elapsedMs);
 
-        // 顺手落盘（后台线程写，不占界面）：图标存 icons 缓存，缩略图存 thumbs 缓存
+        // 顺手落盘（后台线程写，不占界面）：图标存 icons 缓存，缩略图存 thumbs 缓存。
+        // noDisk（虚拟命名空间项）没有大小/修改时间身份，只存内存，不写磁盘。
         IconDiskCache*       cache = task.isThumbnail ? m_thumbDiskCache.get() : m_diskCache.get();
         IconDiskCache::Kind  kind  = task.isThumbnail
                                          ? IconDiskCache::Kind::Thumbnail
                                          : IconDiskCache::Kind::Icon;
-        if (cache != nullptr)
+        if (cache != nullptr && !task.noDisk)
         {
             IconDiskCache::Entry entry;
             if (extracted)

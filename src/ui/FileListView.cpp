@@ -832,10 +832,11 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
         }
     }
 
-    // 系统命名空间里的项（枚举时手里有它的绝对 PIDL）：直接按 PIDL 问图标。
-    // 这类项很多解析成字符串之后 Shell 就认不回来了（控制面板那种
-    // `::{GUID}\0\显示名`），按字符串取只会得到 0 —— 也就是"图标不显示"。
-    if (!entry.pidl.empty())
+    // 系统命名空间里的项（枚举时手里有它的绝对 PIDL）。
+    // 16/48 档：直接按 PIDL 问系统图像列表，系统槽位号在这套列表里有效。
+    // 96/128/256 大档：列表是程序自建的，不能塞系统槽位号（两套编号对不上会串成
+    // 别人的图标），所以大档不走这里，统一交到下面的后台工厂通道按边长取位图。
+    if (!entry.pidl.empty() && !isExtra)
     {
         iconIndex = m_iconCache->GetIconIndexByPidl(entry.pidl, iconSize);
     }
@@ -843,17 +844,25 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
     // 按 PIDL 没拿到（或本来就没有 PIDL）才走下面的兜底逻辑
     if (iconIndex <= 0)
     {
-        // 大档（96/128/256）：有真实路径的项统一交后台工厂接口按尺寸取，
-        // 文件夹 / 盘符 / 普通文件 / exe / lnk 走同一套；不从 48 拉大。
+        // 大档（96/128/256）：统一交后台工厂接口按尺寸取，不从 48 拉大。
+        //   有真实磁盘路径 → 按路径取；带 PIDL 的纯虚拟项 → 按 PIDL 建对象取。
         //   >=0  命中缓存或后台已取到；
         //   -1   排队中，先用占位顶住，后台取到后重画这一行；
         //    0   后台也取不到，落下面的旧兜底（按扩展名 / 文件夹统一图标）。
-        if (isExtra && entry.pidl.empty() && !entry.fullPath.empty() &&
-            entry.fullPath.compare(0, 2, L"::") != 0)
+        if (isExtra)
         {
-            const int asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
-                                                                  entry.modified, iconSize);
-            if (asyncIndex < 0)
+            int asyncIndex = 0;
+            if (shell::IsFileSystemPath(entry.fullPath))
+            {
+                asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
+                                                            entry.modified, iconSize);
+            }
+            else if (!entry.pidl.empty())
+            {
+                asyncIndex = m_iconCache->GetIconIndexAsyncByPidl(entry.pidl, entry.fullPath, iconSize);
+            }
+
+            if (asyncIndex == -1)
             {
                 return m_iconCache->PlaceholderIndex(iconSize);
             }
