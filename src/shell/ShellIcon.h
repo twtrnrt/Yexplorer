@@ -152,6 +152,18 @@ public:
                           FILETIME modified, IconSize size = IconSize::Small);
 
     // ------------------------------------------------------------------
+    // 大档（96/128/256）普通关联类图标：按扩展名共享缓存（方案甲）
+    //
+    // 和按路径的 GetIconIndexAsync 区别：同后缀的关联图标长得一样，缓存按扩展名存一份，
+    // 目录里所有该后缀文件共用同一个自建列表槽位。
+    //   name              —— 文件名（只用来取扩展名）
+    //   representativePath —— 同后缀的真实文件路径，仅作后台工厂提取的"代表"，不进缓存键
+    // 返回口径同 GetIconIndexAsync：>=0 命中，-1 排队中先用占位，0 取不到。
+    // ------------------------------------------------------------------
+    int GetExtraExtensionIconAsync(const std::wstring& name,
+                                   const std::wstring& representativePath, IconSize size);
+
+    // ------------------------------------------------------------------
     // 异步取「虚拟命名空间项」的大档图标（96/128/256）
     //
     // 背景：虚拟项手里有绝对 PIDL，但大档列表是程序自建的，不能把系统图像列表
@@ -264,6 +276,9 @@ private:
         std::vector<unsigned char> pidl;
         // true=虚拟项图标只存内存、不写磁盘缓存（没有大小/修改时间可做失效 key）。
         bool         noDisk = false;
+        // true=按扩展名共享的普通关联类图标：提取结果挂扩展名 key，回插进扩展名内存表，
+        // 而不是按路径进路径表。代表路径仅用于后台提取，不进 key。
+        bool         extShared = false;
     };
 
     // 后台取好的结果，交给界面线程处理（界面线程负责塞图像列表）
@@ -273,6 +288,8 @@ private:
         IconSize          size = IconSize::Small;
         bool              negative = false;
         bool              isThumbnail = false;
+        // 对应任务的 extShared：回插时决定进扩展名共享表还是路径表
+        bool              extShared = false;
         int               width  = 0;
         int               height = 0;
         std::vector<BYTE> pixels;
@@ -311,6 +328,10 @@ private:
     // 组装缓存 key：路径 + 文件大小 + 修改时间 + 边长 + 版本
     std::wstring BuildDiskKey(const std::wstring& path, IconSize size,
                               unsigned long long fileSize, const FILETIME& modified,
+                              const std::wstring& assocProgId) const;
+
+    // 组装「大档按扩展名共享」的图标 key：扩展名 + 边长 + 版本 + 关联标识（不带路径/大小/时间）
+    std::wstring BuildExtKey(const std::wstring& extension, IconSize size,
                               const std::wstring& assocProgId) const;
 
     // 组装虚拟命名空间项的图标 key：解析名优先，取不到用 PIDL 字节哈希；只带边长。
@@ -371,6 +392,9 @@ private:
     // 磁盘缓存：key（路径+大小+时间+边长）→ 图像列表索引
     // 这个索引是本进程追加进图像列表时拿到的，重启后失效，所以内存表只活在本次运行
     std::map<std::wstring, int>                m_diskIndexCache;
+    // 大档按扩展名共享表：ext key → 自建列表槽位。和按路径的 m_diskIndexCache 分开存，
+    // 同后缀所有文件共用一个槽位；索引同样只在本次运行有效。
+    std::map<std::wstring, int>                m_extraExtIndexCache;
     std::unordered_set<std::wstring>           m_diskNegativeKeys;    // 确认取不到的 key，不再重试
     std::unique_ptr<IconDiskCache>             m_diskCache;
 

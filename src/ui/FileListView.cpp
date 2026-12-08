@@ -825,8 +825,19 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             int asyncIndex = 0;
             if (shell::IsFileSystemPath(entry.fullPath))
             {
-                asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
-                                                            entry.modified, iconSize);
+                if (!entry.isFolder && !NeedsOwnIcon(entry.name))
+                {
+                    // 普通关联类（pdf/docx/zip…）大档：按扩展名共享一张图标；
+                    // fullPath 仅作后台提取的代表路径，不进缓存键。
+                    asyncIndex = m_iconCache->GetExtraExtensionIconAsync(
+                        entry.name, entry.fullPath, iconSize);
+                }
+                else
+                {
+                    // 文件夹、exe/lnk 这类内嵌图标：仍按真实路径各自取
+                    asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
+                                                                entry.modified, iconSize);
+                }
             }
             else if (!entry.pidl.empty())
             {

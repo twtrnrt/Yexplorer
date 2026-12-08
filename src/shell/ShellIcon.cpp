@@ -822,6 +822,22 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
     return key;
 }
 
+// 大档按扩展名共享的图标 key：只带扩展名、边长、版本和关联标识，不带路径/大小/时间。
+// 同后缀共用一条缓存；关联标识段先沿用现有读法（本轮不修标识可靠性，换程序后的失效另行处理）。
+std::wstring IconCache::BuildExtKey(const std::wstring& extension, IconSize size,
+                                      const std::wstring& assocProgId) const
+{
+    const int side = SideOf(size);
+
+    std::wstring key = L"ext|";
+    key += Lowercase(extension);
+    key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
+    key += L"|v3";
+    key += L"|a=";
+    key += assocProgId.empty() ? L"-" : Lowercase(assocProgId);
+    return key;
+}
+
 // 虚拟命名空间项的图标 key：这类项没有大小/修改时间，不能套用 file| 的失效口径。
 // 标识优先用解析名；解析名取不到（个别深嵌套对象）就对 PIDL 字节做 FNV-1a 64 哈希。
 std::wstring IconCache::BuildNsKey(const std::wstring& parsingName,
@@ -1175,6 +1191,76 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
             task.key  = key;
             task.path = normalized;
             task.size = size;
+            m_taskQueue.push_back(std::move(task));
+        }
+    }
+    m_workerSignal.notify_one();
+    return -1;
+}
+
+int IconCache::GetExtraExtensionIconAsync(const std::wstring& name,
+                                           const std::wstring& representativePath,
+                                           IconSize size)
+{
+    if (!m_initialized)
+    {
+        return 0;
+    }
+
+    // 只服务 96/128/256 大档；其余档位调用方应走小档扩展名通道（GetIconIndex）。
+    if (size != IconSize::Extra96 && size != IconSize::Extra128 && size != IconSize::Extra256)
+    {
+        return 0;
+    }
+
+    const std::wstring extension = ExtractExtension(name);
+    if (extension.empty() || representativePath.empty())
+    {
+        return 0;
+    }
+
+    const std::wstring assocProgId = AssociationProgId(name);
+    const std::wstring key = BuildExtKey(extension, size, assocProgId);
+
+    // 1. 本次运行按扩展名取过（自建大列表槽位索引）
+    auto memory = m_extraExtIndexCache.find(key);
+    if (memory != m_extraExtIndexCache.end())
+    {
+        return memory->second;
+    }
+
+    // 2. 确认取不到：回退默认图标，避免同一个扩展名反复重试
+    if (m_diskNegativeKeys.find(key) != m_diskNegativeKeys.end())
+    {
+        return 0;
+    }
+
+    // 3. 磁盘缓存：按扩展名落盘的那一份，读一个几 KB 小文件，界面线程直接做
+    const int diskIndex = LoadIconFromDisk(key, size);
+    if (diskIndex >= 0)
+    {
+        m_extraExtIndexCache[key] = diskIndex;
+        return diskIndex;
+    }
+    if (diskIndex == -2)
+    {
+        m_diskNegativeKeys.insert(key);
+        return 0;
+    }
+
+    // 4. 都没有 → 入队后台。代表路径只用于工厂提取，不进 key；同一扩展名同一档位只排一次。
+    EnsureWorkerStarted();
+    {
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        if (m_pendingKeys.find(key) == m_pendingKeys.end() && m_taskQueue.size() < 512)
+        {
+            m_pendingKeys.insert(key);
+
+            IconTask task;
+            task.key          = key;
+            task.path         = representativePath;
+            task.size         = size;
+            task.extShared    = true;
             m_taskQueue.push_back(std::move(task));
         }
     }
@@ -1809,6 +1895,7 @@ void IconCache::WorkerMain()
             ready.size         = task.size;
             ready.negative     = !extracted;
             ready.isThumbnail  = task.isThumbnail;
+            ready.extShared    = task.extShared;
             ready.width        = width;
             ready.height       = height;
             ready.pixels       = std::move(pixels);
@@ -1894,7 +1981,15 @@ bool IconCache::ConsumeReadyIcons()
             }
             else
             {
-                m_diskIndexCache[item.key] = index;
+                // 按扩展名共享的关联图标进扩展名表；其余（exe/lnk/文件夹/虚拟项）进路径表
+                if (item.extShared)
+                {
+                    m_extraExtIndexCache[item.key] = index;
+                }
+                else
+                {
+                    m_diskIndexCache[item.key] = index;
+                }
             }
         }
     }
