@@ -4834,6 +4834,8 @@ void MainWindow::RefreshCurrentFolder()
     // 重枚举前清掉当前目录的缩略图负缓存：早先偶发失败被永久拉黑的文件，
     // 刷新时给一次重新提取的机会。成品缩略图与图标缓存保持不动。
     m_iconCache.ClearThumbnailNegativeUnderPath(current);
+    // 同时清空关联 ProgId 内存表：重枚举重读当前默认程序关联，换过打开方式的图标能按新关联重取。
+    m_iconCache.ClearAssociationCache();
 
     StartEnumeration(current);
 }

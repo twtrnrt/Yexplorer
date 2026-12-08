@@ -189,9 +189,20 @@ public:
     // 预填失败再回退透明占位。只服务自建大档，绝不返回系统列表槽位号。
     int FallbackExtraIndex(bool isFolder, IconSize size) const;
 
+    // 取该文件名当前关联的默认程序 ProgId（进缓存键，换默认程序后旧缓存自然失效）。
+    // 内嵌图标类 / 读不到注册表时返回空串；结果按扩展名记内存表，刷新目录时清空重读。
+    std::wstring AssociationProgId(const std::wstring& name);
+
+    // 清空关联 ProgId 内存表：刷新目录时调用，重枚举重读当前默认程序关联。
+    void ClearAssociationCache();
+
     // 这个文件名是不是可出缩略图的位图格式（第一轮：jpg/png/bmp/gif/webp/tiff）。
     // 纯扩展名判定，零磁盘查询；后续加格式只扩 ShellIcon.cpp 里的表。
     static bool IsThumbnailable(const std::wstring& name);
+
+    // 图标是否内嵌在文件自身（exe/lnk/ico/scr/cpl/url/msi/appref-ms），不依赖扩展名关联程序。
+    // 这类图标不进「按关联程序」的缓存键；判断表只此一份，列表分流与图标缓存共用。
+    static bool IsEmbeddedIconExtension(const std::wstring& name);
 
     // 后台取好图标后往哪个窗口发通知（列表控件创建时设置）
     void SetNotifyWindow(HWND window) { m_notifyWindow = window; }
@@ -299,7 +310,8 @@ private:
 
     // 组装缓存 key：路径 + 文件大小 + 修改时间 + 边长 + 版本
     std::wstring BuildDiskKey(const std::wstring& path, IconSize size,
-                              unsigned long long fileSize, const FILETIME& modified) const;
+                              unsigned long long fileSize, const FILETIME& modified,
+                              const std::wstring& assocProgId) const;
 
     // 组装虚拟命名空间项的图标 key：解析名优先，取不到用 PIDL 字节哈希；只带边长。
     std::wstring BuildNsKey(const std::wstring& parsingName,
@@ -351,6 +363,10 @@ private:
     std::unordered_map<std::wstring, int> m_pathIconCache;            // 完整路径 → 小图标索引
     std::unordered_map<std::wstring, int> m_mediumPathIconCache;      // 完整路径 → 中图标索引（和大小图标分开）
     std::unordered_map<std::wstring, int> m_largePathIconCache;       // 完整路径 → 大图标索引
+
+    // 扩展名 → 当前关联 ProgId（空串表示读不到 / 内嵌图标类）。只在本次运行内缓存，
+    // 刷新目录时整体清空重读；换默认程序后配合新缓存键让旧图标缓存自然失效。
+    std::unordered_map<std::wstring, std::wstring> m_assocProgIdCache;
 
     // 磁盘缓存：key（路径+大小+时间+边长）→ 图像列表索引
     // 这个索引是本进程追加进图像列表时拿到的，重启后失效，所以内存表只活在本次运行

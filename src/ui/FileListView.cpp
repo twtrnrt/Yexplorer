@@ -208,37 +208,8 @@ static bool NameMatchesTypeAheadPrefix(const std::wstring& name, const std::wstr
 
 static bool NeedsOwnIcon(const std::wstring& name)
 {
-    static const wchar_t* const kOwnIconExtensions[] = {
-        L".exe",       // 可执行程序：图标内嵌在 exe 里
-        L".lnk",       // 快捷方式：图标来自指向的目标
-        L".ico",       // 图标文件：本身就是一个图标
-        L".scr",       // 屏幕保护程序
-        L".cpl",       // 控制面板小程序
-        L".url",       // 网址快捷方式
-        L".msi",       // 安装包
-        L".appref-ms", // ClickOnce 快捷方式
-    };
-
-    const size_t dotPos = name.find_last_of(L'.');
-    if (dotPos == std::wstring::npos)
-    {
-        return false;
-    }
-
-    std::wstring extension = name.substr(dotPos);
-    for (auto& ch : extension)
-    {
-        ch = static_cast<wchar_t>(::towlower(ch));
-    }
-
-    for (auto candidate : kOwnIconExtensions)
-    {
-        if (extension == candidate)
-        {
-            return true;
-        }
-    }
-    return false;
+    // 内嵌图标扩展名表只在 IconCache 维护一份，分流取图与图标缓存共用，避免两处表不同步。
+    return shell::IconCache::IsEmbeddedIconExtension(name);
 }
 
 // 判断路径是不是快捷方式（.lnk 普通快捷方式 / .url 网址快捷方式），用于叠系统箭头角标。

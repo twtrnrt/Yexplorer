@@ -506,6 +506,35 @@ bool IconCache::IsThumbnailable(const std::wstring& name)
     return IsThumbnailableExtension(ExtractExtension(name));
 }
 
+bool IconCache::IsEmbeddedIconExtension(const std::wstring& name)
+{
+    // 图标内嵌在文件自身（或来自快捷方式目标），不随默认打开方式变化
+    static const wchar_t* const kEmbeddedIconExtensions[] = {
+        L".exe",       // 可执行程序：图标内嵌在 exe 里
+        L".lnk",       // 快捷方式：图标来自指向的目标
+        L".ico",       // 图标文件：本身就是一个图标
+        L".scr",       // 屏幕保护程序
+        L".cpl",       // 控制面板小程序
+        L".url",       // 网址快捷方式
+        L".msi",       // 安装包
+        L".appref-ms", // ClickOnce 快捷方式
+    };
+
+    const std::wstring extension = ExtractExtension(name);
+    if (extension.empty())
+    {
+        return false;
+    }
+    for (auto candidate : kEmbeddedIconExtensions)
+    {
+        if (extension == candidate)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 各档位图标边长（像素）。新增档位时在这里补一行即可。
 int IconCache::SideOf(IconSize size)
 {
@@ -537,18 +566,23 @@ int IconCache::GetIconIndex(const std::wstring& name, bool isFolder, IconSize si
         return large ? m_largeFolderIconIndex : m_folderIconIndex;
     }
 
-    // 文件：按扩展名查缓存（大小图标各一套缓存，不能混用）
+    // 文件：按扩展名查缓存（大小图标各一套缓存，不能混用）。
+    // 缓存键带上当前关联 ProgId：换默认打开方式后标识变化，旧条目不命中、重新问系统；
+    // 内嵌图标类 / 读不到关联时标识记 -。
     std::wstring extension = ExtractExtension(name);
     auto&        cache     = large ? m_largeExtensionIconCache : m_extensionIconCache;
+    const std::wstring assocProgId = AssociationProgId(name);
+    const std::wstring cacheKey = extension + L"|" +
+                                  (assocProgId.empty() ? L"-" : Lowercase(assocProgId));
 
-    auto iterator = cache.find(extension);
+    auto iterator = cache.find(cacheKey);
     if (iterator != cache.end())
     {
         return iterator->second;
     }
 
     int iconIndex = QueryIconIndexByExtension(extension, large);
-    cache[extension] = iconIndex;
+    cache[cacheKey] = iconIndex;
     return iconIndex;
 }
 
@@ -621,7 +655,8 @@ int IconCache::GetIconIndexByFullPath(const std::wstring& path, IconSize size,
 
     if (useDisk)
     {
-        const std::wstring key = BuildDiskKey(normalized, size, fileSize, modified);
+        const std::wstring assocProgId = AssociationProgId(normalized);
+        const std::wstring key = BuildDiskKey(normalized, size, fileSize, modified, assocProgId);
 
         auto memory = m_diskIndexCache.find(key);
         if (memory != m_diskIndexCache.end())
@@ -687,7 +722,14 @@ int IconCache::GetIconIndexByFullPath(const std::wstring& path, IconSize size,
     auto& cache = medium ? m_mediumPathIconCache
                          : (large ? m_largePathIconCache : m_pathIconCache);
 
-    auto cached = cache.find(normalized);
+    // 虚拟项按解析名缓存；真实路径项的键带上关联标识，换默认程序后旧条目不命中、重新取图。
+    const std::wstring assoc    = isShellNamespace ? L"" : AssociationProgId(normalized);
+    const std::wstring cacheKey = isShellNamespace
+                                      ? normalized
+                                      : normalized + L"|a=" +
+                                        (assoc.empty() ? L"-" : Lowercase(assoc));
+
+    auto cached = cache.find(cacheKey);
     if (cached != cache.end())
     {
         return cached->second;
@@ -737,7 +779,7 @@ int IconCache::GetIconIndexByFullPath(const std::wstring& path, IconSize size,
         }
     }
 
-    cache[normalized] = iconIndex;
+    cache[cacheKey] = iconIndex;
     return iconIndex;
 }
 
@@ -755,7 +797,8 @@ std::wstring IconCache::Lowercase(std::wstring text)
 }
 
 std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
-                                     unsigned long long fileSize, const FILETIME& modified) const
+                                     unsigned long long fileSize, const FILETIME& modified,
+                                     const std::wstring& assocProgId) const
 {
     const unsigned long long stamp =
         (static_cast<unsigned long long>(modified.dwHighDateTime) << 32) |
@@ -771,7 +814,11 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
     key += L"|" + std::to_wstring(fileSize);
     key += L"|" + std::wstring(stampText);
     key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
-    key += L"|v1";
+    key += L"|v2";
+    // 关联程序标识：换默认打开方式后 ProgId 变化，旧 key 不命中、图标重新提取；
+    // 内嵌图标类 / 读不到关联时为空，记 a=-。ProgId 统一小写，避免大小写差异出两套缓存。
+    key += L"|a=";
+    key += assocProgId.empty() ? L"-" : Lowercase(assocProgId);
     return key;
 }
 
@@ -902,6 +949,63 @@ int IconCache::FallbackExtraIndex(bool isFolder, IconSize size) const
     return slot;
 }
 
+std::wstring IconCache::AssociationProgId(const std::wstring& name)
+{
+    // 内嵌图标类：图标来自文件自身 / 快捷方式目标，不随默认打开方式变化，不带关联标识
+    if (IsEmbeddedIconExtension(name))
+    {
+        return L"";
+    }
+
+    const std::wstring extension = ExtractExtension(name);
+    if (extension.empty())
+    {
+        return L"";
+    }
+
+    // 本次运行内按扩展名记一份；空串也占位，避免同一个扩展名反复开注册表
+    auto cached = m_assocProgIdCache.find(extension);
+    if (cached != m_assocProgIdCache.end())
+    {
+        return cached->second;
+    }
+
+    std::wstring progId;
+    wchar_t      buffer[512] = {};
+    DWORD        size       = sizeof(buffer);
+    DWORD        type       = 0;
+
+    // 1. 当前用户手动选的默认程序：HKCU\...\FileExts\<ext>\UserChoice 的 ProgId
+    const std::wstring userChoiceKey =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" +
+        extension + L"\\UserChoice";
+    if (::RegGetValueW(HKEY_CURRENT_USER, userChoiceKey.c_str(), L"ProgId",
+                       RRF_RT_REG_SZ, &type, buffer, &size) == ERROR_SUCCESS)
+    {
+        progId.assign(buffer);
+    }
+
+    // 2. 没有 UserChoice：退到 HKCR\<ext> 的默认 ProgID
+    if (progId.empty())
+    {
+        size = sizeof(buffer);
+        type = 0;
+        if (::RegGetValueW(HKEY_CLASSES_ROOT, extension.c_str(), nullptr,
+                            RRF_RT_REG_SZ, &type, buffer, &size) == ERROR_SUCCESS)
+        {
+            progId.assign(buffer);
+        }
+    }
+
+    m_assocProgIdCache[extension] = progId;
+    return progId;
+}
+
+void IconCache::ClearAssociationCache()
+{
+    m_assocProgIdCache.clear();
+}
+
 int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)
 {
     if (m_diskCache == nullptr)
@@ -1030,7 +1134,8 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
         normalized += L'\\';
     }
 
-    const std::wstring key = BuildDiskKey(normalized, size, fileSize, modified);
+    const std::wstring assocProgId = AssociationProgId(normalized);
+    const std::wstring key = BuildDiskKey(normalized, size, fileSize, modified, assocProgId);
 
     // 1. 本次运行取过
     auto memory = m_diskIndexCache.find(key);
