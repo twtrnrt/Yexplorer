@@ -459,6 +459,12 @@ bool IconCache::Initialize()
         }
     }
 
+    // 三张自建大列表各预填一份默认信封文件图 / 默认文件夹图，作为后台取不到图时的兜底槽。
+    // 槽位是自建体系内编号，后续兜底直接引用，不再回头借系统列表槽位号（避免两套编号串图）。
+    AddFallbackIcons(m_hList96,   IconSize::Extra96);
+    AddFallbackIcons(m_hList128,  IconSize::Extra128);
+    AddFallbackIcons(m_hJumboList, IconSize::Extra256);
+
     // 磁盘成品缓存：exe/lnk 这类"必须读文件"的图标，第一次挖出来后存成小图，
     // 以后直接读小图，不再碰源文件（资源管理器不卡就是靠这一层）
     m_diskCache = std::make_unique<IconDiskCache>();
@@ -838,6 +844,62 @@ HIMAGELIST IconCache::TargetImageList(IconSize size) const
     case IconSize::Small:
     default:                  return m_hImageList;
     }
+}
+
+void IconCache::AddFallbackIcons(HIMAGELIST list, IconSize size)
+{
+    if (list == nullptr || m_largeSystemImageList == nullptr)
+    {
+        // 系统大列表拿不到：兜底槽留 -1，后续由 FallbackExtraIndex 回退透明占位
+        return;
+    }
+
+    // 系统列表 0 号槽 = 默认（白纸/信封）文件图标；文件夹用查询到的统一文件夹索引。
+    // 取到的是 48px 图标，追加进 96/128/256 列表时由图像列表按列表边长缩放，和后台通道同一口径。
+    HICON fileIcon   = nullptr;
+    HICON folderIcon = nullptr;
+    m_largeSystemImageList->GetIcon(0, ILD_TRANSPARENT, &fileIcon);
+    m_largeSystemImageList->GetIcon(m_largeFolderIconIndex, ILD_TRANSPARENT, &folderIcon);
+
+    int fileSlot = -1, folderSlot = -1;
+    if (fileIcon != nullptr)
+    {
+        fileSlot = ::ImageList_ReplaceIcon(list, -1, fileIcon);
+        ::DestroyIcon(fileIcon);
+    }
+    if (folderIcon != nullptr)
+    {
+        folderSlot = ::ImageList_ReplaceIcon(list, -1, folderIcon);
+        ::DestroyIcon(folderIcon);
+    }
+
+    switch (size)
+    {
+    case IconSize::Extra96:   m_defaultFile96   = fileSlot;  m_defaultFolder96   = folderSlot;  break;
+    case IconSize::Extra128:  m_defaultFile128  = fileSlot;  m_defaultFolder128  = folderSlot;  break;
+    case IconSize::Extra256:  m_defaultFile256  = fileSlot;  m_defaultFolder256  = folderSlot;  break;
+    default: break;
+    }
+}
+
+int IconCache::FallbackExtraIndex(bool isFolder, IconSize size) const
+{
+    int fileSlot = -1, folderSlot = -1;
+    switch (size)
+    {
+    case IconSize::Extra96:   fileSlot = m_defaultFile96;   folderSlot = m_defaultFolder96;   break;
+    case IconSize::Extra128:  fileSlot = m_defaultFile128;  folderSlot = m_defaultFolder128;  break;
+    case IconSize::Extra256:  fileSlot = m_defaultFile256;  folderSlot = m_defaultFolder256;  break;
+    default: break;
+    }
+
+    int slot = isFolder ? folderSlot : fileSlot;
+    if (slot < 0)
+    {
+        // 预填失败：退回透明占位。这里绝不返回系统列表槽位号——两套编号互不相通，混进自建列表会串图。
+        slot = PlaceholderIndex(size);
+    }
+    return slot;
 }
 
 int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)
@@ -2097,10 +2159,32 @@ int IconCache::GetCompositeIconIndex(int baseIndex, HICON overlay, IconSize size
         return baseIndex;
     }
 
-    const bool large = (size != IconSize::Small);
-
     HIMAGELIST targetList = TargetImageList(size);
-    auto&      compCache  = large ? m_largeOverlayCompositeCache : m_overlayCompositeCache;
+
+    // 合成结果按档分册：16 小册、32/48 系统大册、96/128/256 自建各一册。
+    // 各列表槽位编号互不相通，若共用一本会跨档同号撞键、复用别档的合成结果——
+    // 这就是该 lnk 在 128 档串成别图、箭头错位的根因。
+    std::map<std::pair<int, const void*>, int>* compCache = nullptr;
+    if (size == IconSize::Small)
+    {
+        compCache = &m_overlayCompositeCache;
+    }
+    else if (size == IconSize::Extra96)
+    {
+        compCache = &m_comp96;
+    }
+    else if (size == IconSize::Extra128)
+    {
+        compCache = &m_comp128;
+    }
+    else if (size == IconSize::Extra256)
+    {
+        compCache = &m_comp256;
+    }
+    else
+    {
+        compCache = &m_largeOverlayCompositeCache;   // 32/48 系统列表
+    }
 
     if (!m_initialized || targetList == nullptr)
     {
@@ -2108,13 +2192,13 @@ int IconCache::GetCompositeIconIndex(int baseIndex, HICON overlay, IconSize size
     }
 
     const auto key = std::make_pair(baseIndex, static_cast<const void*>(overlay));
-    auto cached = compCache.find(key);
-    if (cached != compCache.end())
+    auto cached = compCache->find(key);
+    if (cached != compCache->end())
     {
         return cached->second;
     }
 
-    int sizeX = large ? 48 : 16;
+    int sizeX = SideOf(size);
     int sizeY = sizeX;
     ::ImageList_GetIconSize(targetList, &sizeX, &sizeY);
 
@@ -2143,7 +2227,7 @@ int IconCache::GetCompositeIconIndex(int baseIndex, HICON overlay, IconSize size
         return baseIndex;
     }
 
-    compCache[key] = newIndex;
+    (*compCache)[key] = newIndex;
     return newIndex;
 }
 

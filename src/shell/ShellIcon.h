@@ -185,6 +185,10 @@ public:
     // 全透明占位图标的索引（保留图标位，文字不会因为没图标而左移）
     int PlaceholderIndex(IconSize size = IconSize::Small) const;
 
+    // 大档（96/128/256）后台取不到图时的自建兜底槽：文件夹给默认文件夹图，其余给默认信封图；
+    // 预填失败再回退透明占位。只服务自建大档，绝不返回系统列表槽位号。
+    int FallbackExtraIndex(bool isFolder, IconSize size) const;
+
     // 这个文件名是不是可出缩略图的位图格式（第一轮：jpg/png/bmp/gif/webp/tiff）。
     // 纯扩展名判定，零磁盘查询；后续加格式只扩 ShellIcon.cpp 里的表。
     static bool IsThumbnailable(const std::wstring& name);
@@ -304,6 +308,10 @@ private:
     // 该尺寸的图标往哪张图像列表里追加
     HIMAGELIST TargetImageList(IconSize size) const;
 
+    // 初始化时往一张自建大列表预填默认信封文件图、默认文件夹图，槽位记到对应字段；
+    // 系统大列表取不到时两槽留 -1（由 FallbackExtraIndex 回退透明占位）。
+    void AddFallbackIcons(HIMAGELIST list, IconSize size);
+
     // 从磁盘读一条并塞进图像列表：
     //   返回 -1 表示没命中（调用方去问系统），-2 表示负缓存（确定取不到），>=0 是索引
     int LoadIconFromDisk(const std::wstring& key, IconSize size);
@@ -380,6 +388,12 @@ private:
     int m_placeholder128   = -1;
     int m_placeholder256    = -1;
 
+    // 大档自建列表预填的兜底图标槽：后台取不到图时，文件给默认信封、文件夹给默认文件夹。
+    // 每张自建列表各存一份（编号是自建体系内的，不与系统列表槽位混用）；-1 表示预填失败，回退透明占位。
+    int m_defaultFile96   = -1;  int m_defaultFolder96   = -1;
+    int m_defaultFile128  = -1;  int m_defaultFolder128  = -1;
+    int m_defaultFile256  = -1;  int m_defaultFolder256  = -1;
+
     // 快捷方式箭头 overlay（16 / 48 各一份，懒加载；nullptr 表示还没取到）
     HICON m_arrowSmall  = nullptr;
     HICON m_arrowLarge  = nullptr;
@@ -396,8 +410,12 @@ private:
     std::unordered_map<int, int>          m_dimmed96;                 // 自建 96 列表：原索引 → 半透明索引
     std::unordered_map<int, int>          m_dimmed128;               // 自建 128 列表：原索引 → 半透明索引
     std::unordered_map<int, int>          m_dimmed256;                // 自建 256 列表：原索引 → 半透明索引
-    std::map<std::pair<int, const void*>, int> m_overlayCompositeCache;      // 小：(主索引, overlay) → 合成索引
-    std::map<std::pair<int, const void*>, int> m_largeOverlayCompositeCache; // 大：同上
+    std::map<std::pair<int, const void*>, int> m_overlayCompositeCache;      // 小(16)：(主索引, overlay) → 合成索引
+    std::map<std::pair<int, const void*>, int> m_largeOverlayCompositeCache; // 32/48 系统列表：同上
+    // 96/128/256 三档是程序自建列表，槽位编号各自独立，合成结果必须分档缓存，不能共用一本（跨档同号会串成别档的图）
+    std::map<std::pair<int, const void*>, int> m_comp96;    // 自建 96 列表：(主索引, overlay) → 合成索引
+    std::map<std::pair<int, const void*>, int> m_comp128;  // 自建 128 列表：同上
+    std::map<std::pair<int, const void*>, int> m_comp256;  // 自建 256 列表：同上
 
     int  m_folderIconIndex      = 0;   // 文件夹统一小图标
     int  m_largeFolderIconIndex = 0;   // 文件夹统一大图标

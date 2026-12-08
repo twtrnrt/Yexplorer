@@ -870,7 +870,9 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             iconIndex = asyncIndex;
             if (iconIndex <= 0)
             {
-                iconIndex = m_iconCache->GetIconIndex(entry.name, entry.isFolder, iconSize);
+                // 后台取不到图：用自建列表内预填的默认信封 / 默认文件夹兜底。
+                // 不再回头调 GetIconIndex 借系统列表槽位号——两套编号互不相通，混进自建列表会串成别图。
+                iconIndex = m_iconCache->FallbackExtraIndex(entry.isFolder, iconSize);
             }
         }
         else if (entry.isFolder)
