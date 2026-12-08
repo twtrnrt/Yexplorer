@@ -1848,31 +1848,69 @@ HICON IconCache::CreateDimmedIcon(HICON source, int size)
 
 int IconCache::GetDimmedIconIndex(int originalIndex, IconSize size)
 {
-    // Small 用 16px 那套；Medium(32) 和 Large(48) 共用大图标那套查询与索引
-    const bool large = (size != IconSize::Small);
-
-    // 大图标列表没拿到时，不能往空句柄里加图标，直接原样返回
-    HIMAGELIST     targetList  = TargetImageList(size);
-    IImageList*    sourceList  = large ? m_largeSystemImageList.get() : m_systemImageList.get();
-    auto&          dimmedCache = large ? m_largeDimmedIconCache : m_dimmedIconCache;
-
-    if (!m_initialized || targetList == nullptr || sourceList == nullptr || originalIndex < 0)
+    if (!m_initialized || originalIndex < 0)
     {
         return originalIndex;
     }
 
-    auto cached = dimmedCache.find(originalIndex);
-    if (cached != dimmedCache.end())
+    // 目标列表：淡化副本要追加回的那本清单
+    HIMAGELIST targetList = TargetImageList(size);
+    if (targetList == nullptr)
+    {
+        return originalIndex;
+    }
+
+    // 96/128/256 是程序自建列表；16/32/48 用的是系统图像列表。
+    // 两类清单的槽位编号互不相通：取原图的来源清单、淡化缓存都必须按档分开。
+    const bool isExtra = (size == IconSize::Extra96 ||
+                          size == IconSize::Extra128 ||
+                          size == IconSize::Extra256);
+
+    // 选本档对应的淡化缓存（原索引 → 淡副本索引）
+    std::unordered_map<int, int>* dimmedCache = nullptr;
+    if (size == IconSize::Small)
+    {
+        dimmedCache = &m_dimmedIconCache;
+    }
+    else if (isExtra)
+    {
+        if (size == IconSize::Extra96)        dimmedCache = &m_dimmed96;
+        else if (size == IconSize::Extra128)  dimmedCache = &m_dimmed128;
+        else                                  dimmedCache = &m_dimmed256;
+    }
+    else
+    {
+        dimmedCache = &m_largeDimmedIconCache;
+    }
+
+    auto cached = dimmedCache->find(originalIndex);
+    if (cached != dimmedCache->end())
     {
         return cached->second;
     }
 
-    int sizeX = large ? 48 : 16;
-    int sizeY = sizeX;
+    int sizeX = 16, sizeY = 16;
     ::ImageList_GetIconSize(targetList, &sizeX, &sizeY);
 
     HICON original = nullptr;
-    sourceList->GetIcon(originalIndex, ILD_TRANSPARENT, &original);
+    if (isExtra)
+    {
+        // 自建列表：原图就从目标清单取。槽位是自建编号，若跑去系统列表取，
+        // 会按错清单翻出别人的图标——这就是大档隐藏/剪切项串位的根因。
+        original = ::ImageList_GetIcon(targetList, originalIndex, ILD_TRANSPARENT);
+    }
+    else
+    {
+        // 系统列表：16 取小列表，32/48 取大列表（沿用旧口径）
+        IImageList* sourceList = (size == IconSize::Small)
+                                     ? m_systemImageList.get()
+                                     : m_largeSystemImageList.get();
+        if (sourceList == nullptr)
+        {
+            return originalIndex;
+        }
+        sourceList->GetIcon(originalIndex, ILD_TRANSPARENT, &original);
+    }
 
     if (original == nullptr)
     {
@@ -1899,7 +1937,7 @@ int IconCache::GetDimmedIconIndex(int originalIndex, IconSize size)
         return originalIndex;
     }
 
-    dimmedCache[originalIndex] = newIndex;
+    (*dimmedCache)[originalIndex] = newIndex;
     return newIndex;
 }
 

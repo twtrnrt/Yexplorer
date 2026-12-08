@@ -390,8 +390,12 @@ private:
     // 后台线程自己的系统图像列表：COM 对象不能跨线程用，线程里自己拿一份
     IImageList* m_workerSmallList = nullptr;
     IImageList* m_workerLargeList = nullptr;
-    std::unordered_map<int, int>          m_dimmedIconCache;          // 小图标原索引 → 半透明索引
-    std::unordered_map<int, int>          m_largeDimmedIconCache;     // 大图标原索引 → 半透明索引
+    std::unordered_map<int, int>          m_dimmedIconCache;          // 小图标(16)原索引 → 半透明索引
+    std::unordered_map<int, int>          m_largeDimmedIconCache;     // 中/大(32/48，系统列表)原索引 → 半透明索引
+    // 96/128/256 三档是程序自建列表，槽位编号各自独立，淡化副本必须分档缓存，不能共用一套
+    std::unordered_map<int, int>          m_dimmed96;                 // 自建 96 列表：原索引 → 半透明索引
+    std::unordered_map<int, int>          m_dimmed128;               // 自建 128 列表：原索引 → 半透明索引
+    std::unordered_map<int, int>          m_dimmed256;                // 自建 256 列表：原索引 → 半透明索引
     std::map<std::pair<int, const void*>, int> m_overlayCompositeCache;      // 小：(主索引, overlay) → 合成索引
     std::map<std::pair<int, const void*>, int> m_largeOverlayCompositeCache; // 大：同上
 
