@@ -32,8 +32,8 @@
 #pragma once
 
 #define YEXP_VER_MAJOR 2
-#define YEXP_VER_MINOR 4
+#define YEXP_VER_MINOR 41
 #define YEXP_VER_PATCH 0
 #define YEXP_VER_BUILD 0
 
-#define YEXP_VER_STRING "2.4.0.0"
+#define YEXP_VER_STRING "2.41.0.0"
