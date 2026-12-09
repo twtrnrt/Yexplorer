@@ -285,6 +285,10 @@ private:
     // 重新枚举当前目录（复制/删除/新建之后调用）
     void RefreshCurrentFolder();
 
+    // 仅用户主动刷新（F5 / 工具栏刷新按钮）走：先比对当前目录后缀的关联程序是否换过，
+    // 清掉换过程序的大档共享缓存，再走 RefreshCurrentFolder 重新枚举。其它自动/操作后刷新不经过这里。
+    void RefreshWithAssociationCheck();
+
     // ---- 文件操作（阶段 4）----
     void DoCopy();          // Ctrl+C：记住选中的路径
     void DoCopyPath();      // Ctrl+Shift+C / 右键「复制文件路径」：把路径文字放进剪贴板

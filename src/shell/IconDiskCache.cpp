@@ -115,6 +115,93 @@ unsigned int GetU32(const BYTE* data)
            (static_cast<unsigned int>(data[3]) << 24);
 }
 
+// 扫缓存目录，收集钥匙以 "ext|<扩展名>|" 开头的条目；remove=true 时连同文件一起删掉。
+// 钥匙格式见头文件注释：ext|.pdf|96x96|v3|a=标识。尾部分隔符保证不会误命中相邻后缀。
+std::vector<std::wstring> ScanExtEntries(const std::wstring& root, IconDiskCache::Kind kind,
+                                         const std::wstring& extension, bool remove)
+{
+    std::vector<std::wstring> matched;
+    if (root.empty() || extension.empty())
+    {
+        return matched;
+    }
+
+    const std::wstring prefix = L"ext|" + extension + L"|";
+
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator iterator(
+        root, std::filesystem::directory_options::skip_permission_denied, error);
+
+    for (; !error && iterator != std::filesystem::recursive_directory_iterator(); iterator.increment(error))
+    {
+        if (error)
+        {
+            error.clear();
+            continue;
+        }
+
+        std::error_code itemError;
+        if (!iterator->is_regular_file(itemError) ||
+            iterator->path().extension() != L".icn")
+        {
+            itemError.clear();
+            continue;
+        }
+        itemError.clear();
+
+        const std::wstring filePath = iterator->path().wstring();
+
+        ScopedHandle file;
+        file.value = ::CreateFileW(filePath.c_str(),
+                                   GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (!file.Valid())
+        {
+            continue;
+        }
+
+        BYTE header[kHeaderSize] = {};
+        if (!ReadAll(file.value, header, kHeaderSize))
+        {
+            continue;
+        }
+        if (std::memcmp(header, "YIC1", 4) != 0 || header[4] != static_cast<BYTE>(kind))
+        {
+            continue;
+        }
+
+        const unsigned int keyChars = GetU32(header + 12);
+        if (keyChars == 0 || keyChars > 32768)
+        {
+            continue;
+        }
+
+        std::wstring storedKey(keyChars, L'\0');
+        if (!ReadAll(file.value, &storedKey[0], static_cast<size_t>(keyChars) * sizeof(wchar_t)))
+        {
+            continue;
+        }
+
+        if (storedKey.compare(0, prefix.size(), prefix) != 0)
+        {
+            continue;
+        }
+
+        matched.push_back(std::move(storedKey));
+
+        if (remove)
+        {
+            // 句柄开着不能删，先关掉再删
+            ::CloseHandle(file.value);
+            file.value = INVALID_HANDLE_VALUE;
+            ::DeleteFileW(filePath.c_str());
+        }
+    }
+
+    return matched;
+}
+
 } // namespace
 
 // ============================================================================
@@ -785,6 +872,20 @@ std::vector<std::wstring> IconDiskCache::ClearNegativeUnderPath(
     }
 
     return removed;
+}
+
+// ============================================================================
+// 按扩展名前缀清大档共享条目
+// ============================================================================
+
+std::vector<std::wstring> IconDiskCache::ListExtKeys(Kind kind, const std::wstring& extension) const
+{
+    return ScanExtEntries(m_root, kind, extension, false);
+}
+
+std::vector<std::wstring> IconDiskCache::ClearExtEntries(Kind kind, const std::wstring& extension)
+{
+    return ScanExtEntries(m_root, kind, extension, true);
 }
 
 // ============================================================================

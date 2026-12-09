@@ -2388,7 +2388,7 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
         DoDelete((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
         return true;
     case kCommandRefresh:
-        RefreshCurrentFolder();
+        RefreshWithAssociationCheck();
         return true;
     case kCommandNewFolder:
         DoNewFolder();
@@ -2646,7 +2646,7 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             NavigateToPath(shell::kTopDesktopPath);
             return true;
         case kControlIdRefresh:
-            RefreshCurrentFolder();
+            RefreshWithAssociationCheck();
             return true;
         case kControlIdThisPc:
             // 计算机图标：去「此电脑」（虚拟文件夹，路径是它的 CLSID）
@@ -4822,6 +4822,14 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 // ============================================================================
 // 刷新当前目录
 // ============================================================================
+
+void MainWindow::RefreshWithAssociationCheck()
+{
+    // 只对当前目录出现的普通关联类后缀比对关联是否换过；换过程序的后缀缓存被清后，
+    // 下面的重新枚举回到首次提取流程，按当前关联重取图标。
+    m_iconCache.RefreshChangedAssociationIcons(m_fileListView.AssociationExtensions());
+    RefreshCurrentFolder();
+}
 
 void MainWindow::RefreshCurrentFolder()
 {

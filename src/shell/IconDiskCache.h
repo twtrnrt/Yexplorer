@@ -132,6 +132,20 @@ public:
     // ------------------------------------------------------------------
     std::vector<std::wstring> ClearNegativeUnderPath(Kind kind, const std::wstring& dirPrefix);
 
+    // ------------------------------------------------------------------
+    // 收集钥匙以 "ext|<扩展名>|" 开头的图标条目钥匙（只读，不删）。
+    //
+    // 用于 F5 刷新前比对：读出落盘时记下的旧关联标识，和当前解析结果比对，
+    // 判断该后缀的默认程序是否换过。extension 需已小写并带点号（如 ".pdf"）。
+    // ------------------------------------------------------------------
+    std::vector<std::wstring> ListExtKeys(Kind kind, const std::wstring& extension) const;
+
+    // ------------------------------------------------------------------
+    // 删除钥匙以 "ext|<扩展名>|" 开头的成品条目（含成品位图与负缓存标记），
+    // 返回被删掉的钥匙列表，便于上层同步清掉内存表。只删该种类，不碰另一目录。
+    // ------------------------------------------------------------------
+    std::vector<std::wstring> ClearExtEntries(Kind kind, const std::wstring& extension);
+
     // 诊断用：本进程累计命中 / 未命中次数
     long long HitCount() const { return m_hits; }
     long long MissCount() const { return m_misses; }

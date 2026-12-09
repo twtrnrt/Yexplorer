@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cwctype>   // towlower
 #include <unordered_map>   // 角标补齐时按路径找行号
+#include <unordered_set>   // 收集后缀时去重
 
 #pragma comment(lib, "uxtheme.lib")
 
@@ -1745,6 +1746,44 @@ std::vector<std::wstring> FileListView::AllPaths() const
     }
 
     return paths;
+}
+
+std::vector<std::wstring> FileListView::AssociationExtensions() const
+{
+    std::vector<std::wstring> result;
+    if (m_result == nullptr)
+    {
+        return result;
+    }
+
+    std::unordered_set<std::wstring> seen;
+    for (const auto& entry : m_result->entries)
+    {
+        // 文件夹、带 PIDL 的虚拟项不走扩展名关联共享通道；内嵌图标类各自按路径取。
+        if (entry.isFolder || !entry.pidl.empty() || NeedsOwnIcon(entry.name))
+        {
+            continue;
+        }
+
+        const size_t dotPos = entry.name.find_last_of(L'.');
+        if (dotPos == std::wstring::npos || dotPos == 0 || dotPos + 1 >= entry.name.size())
+        {
+            continue;
+        }
+
+        std::wstring extension = entry.name.substr(dotPos);
+        for (auto& ch : extension)
+        {
+            ch = static_cast<wchar_t>(::towlower(ch));
+        }
+
+        if (seen.insert(extension).second)
+        {
+            result.push_back(extension);
+        }
+    }
+
+    return result;
 }
 
 void FileListView::SelectPaths(const std::vector<std::wstring>& paths)

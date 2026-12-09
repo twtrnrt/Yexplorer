@@ -823,7 +823,7 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
 }
 
 // 大档按扩展名共享的图标 key：只带扩展名、边长、版本和关联标识，不带路径/大小/时间。
-// 同后缀共用一条缓存；关联标识段先沿用现有读法（本轮不修标识可靠性，换程序后的失效另行处理）。
+// 同后缀共用一条缓存；关联标识由系统关联接口解析，F5 刷新时比对前后标识识别换过程序的后缀。
 std::wstring IconCache::BuildExtKey(const std::wstring& extension, IconSize size,
                                       const std::wstring& assocProgId) const
 {
@@ -979,7 +979,7 @@ std::wstring IconCache::AssociationProgId(const std::wstring& name)
         return L"";
     }
 
-    // 本次运行内按扩展名记一份；空串也占位，避免同一个扩展名反复开注册表
+    // 本次运行内按扩展名记一份；空串也占位，避免同一个扩展名反复问系统
     auto cached = m_assocProgIdCache.find(extension);
     if (cached != m_assocProgIdCache.end())
     {
@@ -987,29 +987,23 @@ std::wstring IconCache::AssociationProgId(const std::wstring& name)
     }
 
     std::wstring progId;
-    wchar_t      buffer[512] = {};
-    DWORD        size       = sizeof(buffer);
-    DWORD        type       = 0;
 
-    // 1. 当前用户手动选的默认程序：HKCU\...\FileExts\<ext>\UserChoice 的 ProgId
-    const std::wstring userChoiceKey =
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" +
-        extension + L"\\UserChoice";
-    if (::RegGetValueW(HKEY_CURRENT_USER, userChoiceKey.c_str(), L"ProgId",
-                       RRF_RT_REG_SZ, &type, buffer, &size) == ERROR_SUCCESS)
+    // 走系统关联接口沿完整关联链解析当前生效处理器的 ProgId（程序登记名）。
+    // 不再自己翻 UserChoice / HKCR 默认值：UserChoice 缺失时，兜底注册表默认值
+    // 可能落到早期安装残留的坏 ProgId，那串不随当前默认程序变化，会导致旧缓存
+    // 换程序后仍命中。系统接口沿 UserChoice → HKCR → OpenWithProgids 兜底链走，
+    // 能解析到当前真正生效的处理器。
+    DWORD cch = 0;
+    HRESULT hr = ::AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID,
+                                      extension.c_str(), nullptr, nullptr, &cch);
+    if (SUCCEEDED(hr) && cch > 0)
     {
-        progId.assign(buffer);
-    }
-
-    // 2. 没有 UserChoice：退到 HKCR\<ext> 的默认 ProgID
-    if (progId.empty())
-    {
-        size = sizeof(buffer);
-        type = 0;
-        if (::RegGetValueW(HKEY_CLASSES_ROOT, extension.c_str(), nullptr,
-                            RRF_RT_REG_SZ, &type, buffer, &size) == ERROR_SUCCESS)
+        progId.resize(cch - 1);   // cch 含结尾空字符，预留一个位置
+        hr = ::AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID,
+                                  extension.c_str(), nullptr, &progId[0], &cch);
+        if (FAILED(hr))
         {
-            progId.assign(buffer);
+            progId.clear();
         }
     }
 
@@ -1020,6 +1014,119 @@ std::wstring IconCache::AssociationProgId(const std::wstring& name)
 void IconCache::ClearAssociationCache()
 {
     m_assocProgIdCache.clear();
+}
+
+namespace
+{
+// 从 ext 共享钥匙末尾取出 a= 段记的关联标识；取不到返回空串。
+// 钥匙形如 ext|.pdf|96x96|v3|a=kwps.pdf.9
+std::wstring ExtKeyAssocTag(const std::wstring& key)
+{
+    const std::wstring tag = L"|a=";
+    const size_t pos = key.rfind(tag);
+    if (pos == std::wstring::npos)
+    {
+        return L"";
+    }
+    return key.substr(pos + tag.size());
+}
+} // namespace
+
+void IconCache::RefreshChangedAssociationIcons(const std::vector<std::wstring>& extensions)
+{
+    if (!m_initialized)
+    {
+        return;
+    }
+
+    for (const std::wstring& extension : extensions)
+    {
+        if (extension.empty())
+        {
+            continue;
+        }
+
+        // 当前关联程序：假名走 ExtractExtension 取后缀；结果小写归一，读不到统一记 "-"，
+        // 和落盘钥匙里的口径一致，避免大小写 / 空值差异造成误判。
+        const std::wstring fakeName = L"file" + extension;
+        std::wstring current = Lowercase(AssociationProgId(fakeName));
+        if (current.empty())
+        {
+            current = L"-";
+        }
+
+        const std::wstring prefix = L"ext|" + extension + L"|";
+
+        // 收集内存表里该后缀的旧钥匙与旧标识
+        std::vector<std::wstring> memoryKeys;
+        std::vector<std::wstring> oldTags;
+        for (const auto& entry : m_extraExtIndexCache)
+        {
+            if (entry.first.compare(0, prefix.size(), prefix) == 0)
+            {
+                memoryKeys.push_back(entry.first);
+                oldTags.push_back(ExtKeyAssocTag(entry.first));
+            }
+        }
+
+        // 收集磁盘上该后缀的旧钥匙与旧标识
+        if (m_diskCache != nullptr)
+        {
+            const std::vector<std::wstring> diskKeys =
+                m_diskCache->ListExtKeys(IconDiskCache::Kind::Icon, extension);
+            for (const auto& key : diskKeys)
+            {
+                oldTags.push_back(ExtKeyAssocTag(key));
+            }
+        }
+
+        // 没有任何旧缓存：不用清，首次枚举自然会走后台提取
+        if (oldTags.empty())
+        {
+            continue;
+        }
+
+        // 任一旧标识和当前不一致，即视为换过默认程序
+        bool changed = false;
+        for (const auto& tag : oldTags)
+        {
+            if (tag != current)
+            {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed)
+        {
+            continue;
+        }
+
+        // 清内存表该后缀条目
+        for (const auto& key : memoryKeys)
+        {
+            m_extraExtIndexCache.erase(key);
+        }
+
+        // 清磁盘成品条目（96/128/256 三档共享位图）
+        if (m_diskCache != nullptr)
+        {
+            m_diskCache->ClearExtEntries(IconDiskCache::Kind::Icon, extension);
+        }
+
+        // 清该后缀的负缓存标记，避免早先失败记录挡住重新提取
+        std::vector<std::wstring> negativeKeys;
+        for (const auto& key : m_diskNegativeKeys)
+        {
+            if (key.compare(0, prefix.size(), prefix) == 0)
+            {
+                negativeKeys.push_back(key);
+            }
+        }
+        for (const auto& key : negativeKeys)
+        {
+            m_diskNegativeKeys.erase(key);
+        }
+    }
 }
 
 int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)
