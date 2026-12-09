@@ -344,13 +344,27 @@ std::wstring IconDiskCache::FilePath(Kind kind, const std::wstring& key) const
                SanitizeSegment(tag) + L"\\" + SanitizeSegment(side) + L".icn";
     }
 
-    // 其余钥匙（file| / ns| / thumb|）：FNV-1a 64 哈希两级分桶
+    // 其余钥匙：先按类型收进各自一级目录，再对 key 做 64 位哈希两级分桶。
+    //   file| → icons\file\<两位>\<哈希>.icn
+    //   ns|   → icons\ns\<两位>\<哈希>.icn
+    //   thumb| 落在独立的 thumbs 根目录，不分类型子目录，维持根下两位哈希。
+    std::wstring group;
+    if (key.compare(0, 5, L"file|") == 0)
+    {
+        group = L"file";
+    }
+    else if (key.compare(0, 3, L"ns|") == 0)
+    {
+        group = L"ns";
+    }
+
     const unsigned long long hash = HashKey(key);
     wchar_t hex[17] = {};
     ::swprintf_s(hex, L"%016llx", hash);
 
     std::wstring name(hex);
-    return m_root + L"\\" + name.substr(0, 2) + L"\\" + name + L".icn";
+    const std::wstring base = group.empty() ? m_root : m_root + L"\\" + group;
+    return base + L"\\" + name.substr(0, 2) + L"\\" + name + L".icn";
 }
 
 // ============================================================================
