@@ -823,7 +823,8 @@ std::wstring IconCache::BuildDiskKey(const std::wstring& path, IconSize size,
 }
 
 // 大档按扩展名共享的图标 key：只带扩展名、边长、版本和关联标识，不带路径/大小/时间。
-// 同后缀共用一条缓存；关联标识由系统关联接口解析，F5 刷新时比对前后标识识别换过程序的后缀。
+// 同后缀共用一条缓存；标识段既用于内存钥匙分组，也是磁盘路径 后缀\标识\档位 目录的一环，
+// 不同关联程序各存各的目录、互不覆盖，切回旧程序时旧目录可直接复用。
 std::wstring IconCache::BuildExtKey(const std::wstring& extension, IconSize size,
                                       const std::wstring& assocProgId) const
 {
@@ -1014,119 +1015,6 @@ std::wstring IconCache::AssociationProgId(const std::wstring& name)
 void IconCache::ClearAssociationCache()
 {
     m_assocProgIdCache.clear();
-}
-
-namespace
-{
-// 从 ext 共享钥匙末尾取出 a= 段记的关联标识；取不到返回空串。
-// 钥匙形如 ext|.pdf|96x96|v3|a=kwps.pdf.9
-std::wstring ExtKeyAssocTag(const std::wstring& key)
-{
-    const std::wstring tag = L"|a=";
-    const size_t pos = key.rfind(tag);
-    if (pos == std::wstring::npos)
-    {
-        return L"";
-    }
-    return key.substr(pos + tag.size());
-}
-} // namespace
-
-void IconCache::RefreshChangedAssociationIcons(const std::vector<std::wstring>& extensions)
-{
-    if (!m_initialized)
-    {
-        return;
-    }
-
-    for (const std::wstring& extension : extensions)
-    {
-        if (extension.empty())
-        {
-            continue;
-        }
-
-        // 当前关联程序：假名走 ExtractExtension 取后缀；结果小写归一，读不到统一记 "-"，
-        // 和落盘钥匙里的口径一致，避免大小写 / 空值差异造成误判。
-        const std::wstring fakeName = L"file" + extension;
-        std::wstring current = Lowercase(AssociationProgId(fakeName));
-        if (current.empty())
-        {
-            current = L"-";
-        }
-
-        const std::wstring prefix = L"ext|" + extension + L"|";
-
-        // 收集内存表里该后缀的旧钥匙与旧标识
-        std::vector<std::wstring> memoryKeys;
-        std::vector<std::wstring> oldTags;
-        for (const auto& entry : m_extraExtIndexCache)
-        {
-            if (entry.first.compare(0, prefix.size(), prefix) == 0)
-            {
-                memoryKeys.push_back(entry.first);
-                oldTags.push_back(ExtKeyAssocTag(entry.first));
-            }
-        }
-
-        // 收集磁盘上该后缀的旧钥匙与旧标识
-        if (m_diskCache != nullptr)
-        {
-            const std::vector<std::wstring> diskKeys =
-                m_diskCache->ListExtKeys(IconDiskCache::Kind::Icon, extension);
-            for (const auto& key : diskKeys)
-            {
-                oldTags.push_back(ExtKeyAssocTag(key));
-            }
-        }
-
-        // 没有任何旧缓存：不用清，首次枚举自然会走后台提取
-        if (oldTags.empty())
-        {
-            continue;
-        }
-
-        // 任一旧标识和当前不一致，即视为换过默认程序
-        bool changed = false;
-        for (const auto& tag : oldTags)
-        {
-            if (tag != current)
-            {
-                changed = true;
-                break;
-            }
-        }
-        if (!changed)
-        {
-            continue;
-        }
-
-        // 清内存表该后缀条目
-        for (const auto& key : memoryKeys)
-        {
-            m_extraExtIndexCache.erase(key);
-        }
-
-        // 清磁盘成品条目（96/128/256 三档共享位图）
-        if (m_diskCache != nullptr)
-        {
-            m_diskCache->ClearExtEntries(IconDiskCache::Kind::Icon, extension);
-        }
-
-        // 清该后缀的负缓存标记，避免早先失败记录挡住重新提取
-        std::vector<std::wstring> negativeKeys;
-        for (const auto& key : m_diskNegativeKeys)
-        {
-            if (key.compare(0, prefix.size(), prefix) == 0)
-            {
-                negativeKeys.push_back(key);
-            }
-        }
-        for (const auto& key : negativeKeys)
-        {
-            m_diskNegativeKeys.erase(key);
-        }
-    }
 }
 
 int IconCache::LoadIconFromDisk(const std::wstring& key, IconSize size)

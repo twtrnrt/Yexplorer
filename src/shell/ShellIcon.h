@@ -209,12 +209,6 @@ public:
     // 清空关联 ProgId 内存表：刷新目录时调用，重枚举重读当前默认程序关联。
     void ClearAssociationCache();
 
-    // 仅主动刷新（F5 / 工具栏刷新）时调用：比对传入后缀当前关联与缓存里记下的旧标识，
-    // 换过默认程序的后缀，清掉它在 96/128/256 大档的共享缓存（内存表 + 磁盘条目 + 负缓存），
-    // 让后续枚举回到首次提取流程、按当前关联重取图标。未变更的后缀保持不动。
-    // extensions 为当前目录出现的普通关联类后缀（小写、带点号）。
-    void RefreshChangedAssociationIcons(const std::vector<std::wstring>& extensions);
-
     // 这个文件名是不是可出缩略图的位图格式（第一轮：jpg/png/bmp/gif/webp/tiff）。
     // 纯扩展名判定，零磁盘查询；后续加格式只扩 ShellIcon.cpp 里的表。
     static bool IsThumbnailable(const std::wstring& name);

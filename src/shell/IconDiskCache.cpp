@@ -10,6 +10,7 @@
 #include "core/Logger.h"
 
 #include <algorithm>
+#include <cwctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -115,23 +116,111 @@ unsigned int GetU32(const BYTE* data)
            (static_cast<unsigned int>(data[3]) << 24);
 }
 
-// 扫缓存目录，收集钥匙以 "ext|<扩展名>|" 开头的条目；remove=true 时连同文件一起删掉。
-// 钥匙格式见头文件注释：ext|.pdf|96x96|v3|a=标识。尾部分隔符保证不会误命中相邻后缀。
-std::vector<std::wstring> ScanExtEntries(const std::wstring& root, IconDiskCache::Kind kind,
-                                         const std::wstring& extension, bool remove)
+// 把一段钥匙文本洗成合法的单段目录名 / 文件名：
+// 小写、替换目录非法字符、去掉首尾点和空格、空值兜底 "-"、超长截断。
+// 清洗后若两段文本撞名，仍由文件头完整钥匙逐字比对兜底，不会串图。
+std::wstring SanitizeSegment(const std::wstring& input)
 {
-    std::vector<std::wstring> matched;
-    if (root.empty() || extension.empty())
+    std::wstring out;
+    out.reserve(input.size());
+
+    for (wchar_t ch : input)
     {
-        return matched;
+        const wchar_t lower = static_cast<wchar_t>(::towlower(ch));
+        const bool illegal =
+            lower == L'\\' || lower == L'/' || lower == L':' || lower == L'*' ||
+            lower == L'?' || lower == L'"' || lower == L'<' || lower == L'>' ||
+            lower == L'|' || static_cast<unsigned char>(lower) < 32;
+        out.push_back(illegal ? L'_' : lower);
     }
 
-    const std::wstring prefix = L"ext|" + extension + L"|";
+    // Windows 会吞掉目录名结尾的点和空格，这里先去掉首尾，避免定位时对不上
+    size_t start = 0;
+    size_t end   = out.size();
+    while (start < end && (out[start] == L'.' || out[start] == L' '))
+    {
+        ++start;
+    }
+    while (end > start && (out[end - 1] == L'.' || out[end - 1] == L' '))
+    {
+        --end;
+    }
+    out = out.substr(start, end - start);
 
+    if (out.empty())
+    {
+        out = L"-";
+    }
+    if (out.size() > 100)
+    {
+        out.resize(100);
+    }
+    return out;
+}
+
+// 解析 ext| 共享钥匙，拆出 后缀(去点)、关联标识、档位数字；解析失败返回 false。
+// 钥匙形如 ext|.pdf|96x96|v3|a=kwps.pdf.9
+bool ParseExtKey(const std::wstring& key, std::wstring& ext,
+                 std::wstring& tag, std::wstring& side)
+{
+    std::vector<std::wstring> parts;
+    size_t start = 0;
+    for (size_t i = 0; i <= key.size(); ++i)
+    {
+        if (i == key.size() || key[i] == L'|')
+        {
+            parts.push_back(key.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+
+    if (parts.size() < 5 || parts[0] != L"ext")
+    {
+        return false;
+    }
+
+    // 后缀段：.pdf → pdf
+    ext = parts[1];
+    if (!ext.empty() && ext[0] == L'.')
+    {
+        ext.erase(0, 1);
+    }
+    if (ext.empty())
+    {
+        return false;
+    }
+
+    // 档位段：96x96 → 96
+    const size_t xPos = parts[2].find(L'x');
+    side = (xPos == std::wstring::npos) ? parts[2] : parts[2].substr(0, xPos);
+    if (side.empty())
+    {
+        return false;
+    }
+
+    // 标识段：a=kwps.pdf.9 → kwps.pdf.9；读不到关联时钥匙里记的就是 "-"
+    tag = parts[4];
+    const std::wstring tagPrefix = L"a=";
+    if (tag.compare(0, tagPrefix.size(), tagPrefix) == 0)
+    {
+        tag.erase(0, tagPrefix.size());
+    }
+    if (tag.empty())
+    {
+        tag = L"-";
+    }
+    return true;
+}
+
+// 回收删文件后留下的空壳目录：自底向上，只删真正为空的目录；非空目录
+// RemoveDirectory 会失败，自然跳过。根目录本身不在枚举范围内，保留不动。
+void RemoveEmptyDirectories(const std::wstring& root)
+{
     std::error_code error;
+    std::vector<std::filesystem::path> dirs;
+
     std::filesystem::recursive_directory_iterator iterator(
         root, std::filesystem::directory_options::skip_permission_denied, error);
-
     for (; !error && iterator != std::filesystem::recursive_directory_iterator(); iterator.increment(error))
     {
         if (error)
@@ -139,67 +228,29 @@ std::vector<std::wstring> ScanExtEntries(const std::wstring& root, IconDiskCache
             error.clear();
             continue;
         }
-
         std::error_code itemError;
-        if (!iterator->is_regular_file(itemError) ||
-            iterator->path().extension() != L".icn")
+        if (iterator->is_directory(itemError))
         {
-            itemError.clear();
-            continue;
+            dirs.push_back(iterator->path());
         }
         itemError.clear();
-
-        const std::wstring filePath = iterator->path().wstring();
-
-        ScopedHandle file;
-        file.value = ::CreateFileW(filePath.c_str(),
-                                   GENERIC_READ,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (!file.Valid())
-        {
-            continue;
-        }
-
-        BYTE header[kHeaderSize] = {};
-        if (!ReadAll(file.value, header, kHeaderSize))
-        {
-            continue;
-        }
-        if (std::memcmp(header, "YIC1", 4) != 0 || header[4] != static_cast<BYTE>(kind))
-        {
-            continue;
-        }
-
-        const unsigned int keyChars = GetU32(header + 12);
-        if (keyChars == 0 || keyChars > 32768)
-        {
-            continue;
-        }
-
-        std::wstring storedKey(keyChars, L'\0');
-        if (!ReadAll(file.value, &storedKey[0], static_cast<size_t>(keyChars) * sizeof(wchar_t)))
-        {
-            continue;
-        }
-
-        if (storedKey.compare(0, prefix.size(), prefix) != 0)
-        {
-            continue;
-        }
-
-        matched.push_back(std::move(storedKey));
-
-        if (remove)
-        {
-            // 句柄开着不能删，先关掉再删
-            ::CloseHandle(file.value);
-            file.value = INVALID_HANDLE_VALUE;
-            ::DeleteFileW(filePath.c_str());
-        }
     }
 
-    return matched;
+    // 路径深的先删：先清叶子层，再清它的父层
+    std::sort(dirs.begin(), dirs.end(), [](const std::filesystem::path& left,
+                                           const std::filesystem::path& right)
+    {
+        return left.wstring().size() > right.wstring().size();
+    });
+
+    for (const auto& dir : dirs)
+    {
+        std::error_code removeError;
+        if (std::filesystem::is_empty(dir, removeError))
+        {
+            std::filesystem::remove(dir, removeError);
+        }
+    }
 }
 
 } // namespace
@@ -282,6 +333,18 @@ std::wstring IconDiskCache::FilePath(Kind kind, const std::wstring& key) const
     // kind 已经由 m_root 的目录名区分（icons / thumbs），这里不用再进文件名
     (void)kind;
 
+    // 扩展名共享类：按 后缀\程序标识\档位 直达目录，不做哈希；
+    // 维度都在路径里，定位某套图标时不用开文件读钥匙。
+    std::wstring ext;
+    std::wstring tag;
+    std::wstring side;
+    if (key.compare(0, 4, L"ext|") == 0 && ParseExtKey(key, ext, tag, side))
+    {
+        return m_root + L"\\ext\\" + SanitizeSegment(ext) + L"\\" +
+               SanitizeSegment(tag) + L"\\" + SanitizeSegment(side) + L".icn";
+    }
+
+    // 其余钥匙（file| / ns| / thumb|）：FNV-1a 64 哈希两级分桶
     const unsigned long long hash = HashKey(key);
     wchar_t hex[17] = {};
     ::swprintf_s(hex, L"%016llx", hash);
@@ -754,6 +817,9 @@ void IconDiskCache::SweepIfOverBudget()
         }
     }
 
+    // 回收删空后留下的标识 / 后缀空目录，避免空壳堆积
+    RemoveEmptyDirectories(m_root);
+
     if (m_lockReady)
     {
         ::EnterCriticalSection(&m_lock);
@@ -872,20 +938,6 @@ std::vector<std::wstring> IconDiskCache::ClearNegativeUnderPath(
     }
 
     return removed;
-}
-
-// ============================================================================
-// 按扩展名前缀清大档共享条目
-// ============================================================================
-
-std::vector<std::wstring> IconDiskCache::ListExtKeys(Kind kind, const std::wstring& extension) const
-{
-    return ScanExtEntries(m_root, kind, extension, false);
-}
-
-std::vector<std::wstring> IconDiskCache::ClearExtEntries(Kind kind, const std::wstring& extension)
-{
-    return ScanExtEntries(m_root, kind, extension, true);
 }
 
 // ============================================================================

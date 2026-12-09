@@ -153,10 +153,6 @@ public:
     // 当前列表里所有项的完整路径（用来对比"刷新后多了哪些"）
     std::vector<std::wstring> AllPaths() const;
 
-    // 当前目录里走「按扩展名共享关联图标」通道的普通文件后缀集合（小写带点、去重）。
-    // 文件夹、虚拟项（带 PIDL）、内嵌图标类（exe/lnk…）不在其中；供主动刷新比对关联变更用。
-    std::vector<std::wstring> AssociationExtensions() const;
-
     // 只选中这些路径（先把已有选中全清掉）。粘贴完成后用来高亮新出现的东西
     void SelectPaths(const std::vector<std::wstring>& paths);
 
