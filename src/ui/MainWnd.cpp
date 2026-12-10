@@ -10308,6 +10308,28 @@ void MainWindow::ShutdownDriveCapacityPool()
     m_driveWorkers.clear();
 }
 
+// 把枚举失败的 HRESULT 翻成一句给用户看的人话；认不出的码带上原始 HRESULT 兜底。
+// Win32 错误经 HRESULT_FROM_WIN32 封装，低位就是原来的系统错误码。
+static std::wstring EnumerationFailureReason(HRESULT hr)
+{
+    const DWORD code = HRESULT_CODE(hr);
+    switch (code)
+    {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+        return L"文件夹不存在，或已被移动、删除。";
+    case ERROR_ACCESS_DENIED:
+        return L"没有访问该位置的权限。";
+    case ERROR_BAD_NETPATH:
+    case ERROR_NETNAME_DELETED:
+        return L"网络路径找不到，共享可能已断开或脱机。";
+    case ERROR_INVALID_NAME:
+        return L"路径名不合法。";
+    default:
+        return L"无法打开该位置（" + Logger::FormatHresult(static_cast<long>(hr)) + L"）。";
+    }
+}
+
 void MainWindow::OnEnumerationDone(unsigned long long batch)
 {
     // 世代号对不上：这是上一批导航遗留的迟到结果，新目录已经切走，直接丢弃，
@@ -10380,7 +10402,20 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
             m_addressBar.SetEditError(true);
         }
 
-        ShowStatusHint(L"路径异常请检查！");
+        // 分级提示：主动进入（地址栏回车 / 双击目录 / 点分段 / 向上 / 消息跳转）失败，
+        // 弹一次模态框说清打不开的路径和原因；后台刷新 / 切标签 / 后退前进等非主动来源
+        // 只在状态栏留一句，不打断。旧壳已经刷回，弹窗浮在旧目录上。
+        if (m_pendingPushHistory)
+        {
+            const std::wstring reason = EnumerationFailureReason(static_cast<HRESULT>(result->hr));
+            const std::wstring body = L"无法打开该位置：\r\n" + result->path +
+                                      L"\r\n\r\n" + reason;
+            ::MessageBoxW(m_hWnd, body.c_str(), L"无法打开", MB_OK | MB_ICONWARNING);
+        }
+        else
+        {
+            ShowStatusHint(L"路径异常请检查！");
+        }
         UpdateNavigationState();
 
         m_pendingPushHistory = false;
