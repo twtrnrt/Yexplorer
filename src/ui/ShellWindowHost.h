@@ -33,9 +33,10 @@
 namespace ui
 {
 
-// 自动化对象调回主窗口用的两条消息（地址栏导航 / 刷新）
-constexpr UINT kShellWindowNavigateMessage = WM_APP + 0x120;
+// 自动化对象调回主窗口用的几条消息（地址栏导航 / 刷新 / 打开回收站标签）
+constexpr UINT kShellWindowNavigateMessage  = WM_APP + 0x120;
 constexpr UINT kShellWindowRefreshMessage  = WM_APP + 0x121;
+constexpr UINT kShellWindowOpenBinTabMessage = WM_APP + 0x122;
 
 class ShellWindowHost
 {

@@ -1772,7 +1772,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     // 后台枚举完成
     // --------------------------------------------------------------
     case WM_APP_ENUM_DONE:
-        OnEnumerationDone();
+        OnEnumerationDone(static_cast<unsigned long long>(wParam));
         return 0;
 
     // --------------------------------------------------------------
@@ -1858,6 +1858,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     case ui::kShellWindowRefreshMessage:
         RefreshCurrentFolder();
+        return 0;
+
+    // 撤销跳转：回主线程打开（或复用）回收站标签
+    case ui::kShellWindowOpenBinTabMessage:
+        OpenRecycleBinTab();
         return 0;
 
     // --------------------------------------------------------------
@@ -3515,6 +3520,22 @@ void MainWindow::NewTab(const std::wstring& path)
     RestoreTab(insertAt);
 }
 
+// 撤销删除后跳转回收站：先看是否已经有回收站标签，有就激活复用，没有再新开。
+// 标签由用户手动关闭，这里不自动关；旧目录标签在 SaveActiveTab 里缓存保留。
+void MainWindow::OpenRecycleBinTab()
+{
+    for (size_t i = 0; i < m_tabs.size(); ++i)
+    {
+        if (::_wcsicmp(m_tabs[i].path.c_str(), kRecycleBinPath) == 0)
+        {
+            ActivateTab(i);
+            return;
+        }
+    }
+
+    NewTab(kRecycleBinPath);
+}
+
 void MainWindow::CloseTab(size_t index)
 {
     if (m_tabs.empty() || index >= m_tabs.size())
@@ -4732,6 +4753,10 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // 不会贴到已经切换后的新目录上。
     ++m_driveBatch;
 
+    // 本次枚举的世代号：后台线程结果回传时带上这个号，落地时和当前号比对，
+    // 旧目录迟到的结果（号已过期）直接丢弃，不再覆盖新目录。
+    const unsigned long long enumBatch = ++m_enumBatch;
+
     // 不再等待后台文件作业收尾：复制 / 移动 / 删除在各自线程跑，
     // 导航、开标签、切标签都不该被它堵住。作业完成会自己发
     // WM_APP_OPERATION_DONE 刷新当前目录；写盘途中枚举可能看到中间态，
@@ -4765,20 +4790,19 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
         m_navFromEdit = false;
     }
 
-    // 只有"换了目录"才把旧列表清掉；
-    // 同一个目录刷新（F5、粘贴完成、增删之后）保留现有内容，
-    // 等新结果到了再做局部更新。否则列表会先空一下再填满，看着就是整表刷新。
+    // 换目录就先切壳：列表清空占位、地址栏 / 标题 / 状态栏先显示新目录的「正在读取」，
+    // 后台枚举回来再填内容。这样大目录点开立刻有反应，不会卡在旧窗口上等几秒。
+    // 同一个目录刷新（F5、粘贴完成、增删之后）保留现有内容，等新结果到了做局部更新，
+    // 否则列表会先空一下再填满，看着就是整表刷新。
     std::wstring shownPath = m_fileListView.CurrentPath();
     bool         isSameDir = !shownPath.empty() && _wcsicmp(shownPath.c_str(), path.c_str()) == 0;
 
-    // 主动跳转先不做占位：旧列表、地址栏、标题都保留到枚举成功再换；
-    // 万一路径打不开，原样停在旧窗口上，不清空、不刷空白。
-    if (!isSameDir && !pushHistory)
+    if (!isSameDir)
     {
         m_fileListView.SetResult(nullptr);
     }
 
-    if (!pushHistory)
+    if (!isSameDir)
     {
         ApplyAddressBar(path);
     }
@@ -4795,7 +4819,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
             m_enumPath    = path;
         }
         m_pendingCachedResult.reset();
-        ::PostMessageW(m_hWnd, WM_APP_ENUM_DONE, 0, 0);
+        ::PostMessageW(m_hWnd, WM_APP_ENUM_DONE, static_cast<WPARAM>(m_enumBatch.load()), 0);
         return;
     }
     m_pendingCachedResult.reset();
@@ -4803,9 +4827,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // 标题只在"真的换了目录"时改一次，而且这一次先不带项数：
     //   换目录 → 「文件管理器 - C:\」，等结果回来再补成「（14 项）」
     //   同目录刷新（F5 / 自动感知变化 / 粘贴完成 / 新建之后重扫）→ 标题一个字都不动
-    // 之前每次刷新都会先写「（加载中…）」再写「（14 项）」，这两段文字来回切，
-    // 看上去就是标题栏括号里一直在闪。
-    if (!isSameDir && !pushHistory)
+    if (!isSameDir)
     {
         std::wstring displayPath = DisplayNameFor(path);
         m_lastTitle = std::wstring(kWindowTitleBase) + L" - " + displayPath;
@@ -4814,7 +4836,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 
     // 状态栏同理：只有换目录时才切成「正在读取…」，
     // 同一目录刷新期间保持原来的「14 个项目」不动
-    if (!isSameDir && !pushHistory)
+    if (!isSameDir)
     {
         UpdateStatusBar();
     }
@@ -4823,7 +4845,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 
     HWND hwnd = m_hWnd;
 
-    m_enumThread = std::thread([this, path, hwnd]()
+    m_enumThread = std::thread([this, path, hwnd, enumBatch]()
     {
         auto startTime = std::chrono::steady_clock::now();
 
@@ -4845,7 +4867,8 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 
         if (hwnd != nullptr)
         {
-            ::PostMessageW(hwnd, WM_APP_ENUM_DONE, 0, 0);
+            // wParam 带本次枚举世代号：落地时对不上当前号就丢弃过期结果
+            ::PostMessageW(hwnd, WM_APP_ENUM_DONE, static_cast<WPARAM>(enumBatch), 0);
         }
 
         // ------------------------------------------------------------
@@ -6858,14 +6881,12 @@ void MainWindow::PerformUndo(bool fromKeyboard)
     {
         StartFileOperation(job, [job, owner]() -> HRESULT
         {
-            // 后台线程不能直接碰界面：PostMessage 回主线程，由主线程导航到本程序
-            // 自己的回收站视图（不再另开系统资源管理器回收站窗口）。
-            auto* payload = new std::wstring(kRecycleBinPath);
-            if (!::PostMessageW(owner, ui::kShellWindowNavigateMessage, 0,
-                                reinterpret_cast<LPARAM>(payload)))
+            // 后台线程不能直接碰界面：PostMessage 回主线程，由主线程打开（或复用
+            // 已有的）回收站标签。新标签先切壳、后台再枚举条目，不在当前标签里
+            // 阻塞导航；已有回收站标签则激活它，不重复开。
+            if (!::PostMessageW(owner, ui::kShellWindowOpenBinTabMessage, 0, 0))
             {
-                delete payload;
-                Logger::Warn(L"撤销跳转：PostMessage 导航本程序回收站失败");
+                Logger::Warn(L"撤销跳转：PostMessage 打开回收站标签失败");
             }
 
             // 后台纯枚举回收站条目数；失败保持 -1，收尾时保守停留跳转分支
@@ -10287,8 +10308,17 @@ void MainWindow::ShutdownDriveCapacityPool()
     m_driveWorkers.clear();
 }
 
-void MainWindow::OnEnumerationDone()
+void MainWindow::OnEnumerationDone(unsigned long long batch)
 {
+    // 世代号对不上：这是上一批导航遗留的迟到结果，新目录已经切走，直接丢弃，
+    // 不刷列表 / 标题 / 左栏，防止旧目录结果覆盖新视图。
+    if (batch != m_enumBatch.load())
+    {
+        Logger::Info(L"枚举结果过期丢弃：批次=" + std::to_wstring(batch) +
+                     L"，当前批次=" + std::to_wstring(m_enumBatch.load()));
+        return;
+    }
+
     std::shared_ptr<shell::EnumerateResult> result;
     double elapsedMs = 0.0;
 
@@ -10323,12 +10353,23 @@ void MainWindow::OnEnumerationDone()
             return;
         }
 
-        // 回填枚举前备份的旧结果：状态栏 / 导航状态跟着保留的旧窗口退回旧目录，
-        // 不挂在"正在读取…"上。
+        // 回填枚举前备份的旧结果：先切壳已经把列表 / 地址栏 / 标题换成了新目录的占位，
+        // 失败时要把旧结果连同旧壳一起刷回去，不能停在空列表或「正在读取…」上。
         {
             std::lock_guard<std::mutex> lock(m_resultMutex);
             m_result      = m_pendingOldResult;
             m_resultReady = m_pendingOldReady;
+        }
+
+        if (m_pendingOldResult != nullptr)
+        {
+            // 列表套回旧结果；地址栏 / 标题 / 状态栏退回旧目录（历史栈失败未入新路径，
+            // UpdateTitle 取到的就是旧目录）
+            m_fileListView.SetResult(m_pendingOldResult);
+            ApplyAddressBar(m_pendingOldResult->path);
+            UpdateTitle();
+            UpdateStatusBar();
+            m_navigationPane.SelectFolderPath(m_pendingOldResult->path);
         }
         m_pendingOldResult.reset();
 

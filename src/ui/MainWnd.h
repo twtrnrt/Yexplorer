@@ -618,8 +618,11 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 更新状态栏和标题里的项目数（局部增删后要刷新这两个地方）
     void UpdateTitle();
 
-    // 后台枚举完成
-    void OnEnumerationDone();
+    // 后台枚举完成：batch 为这次枚举的世代号，落地前和当前世代号比对，过期结果直接丢弃
+    void OnEnumerationDone(unsigned long long batch);
+
+    // 撤销跳转分支：打开（或复用已有的）回收站标签，先切壳、后台枚举条目
+    void OpenRecycleBinTab();
 
     // 后台角标判定完成：按路径把 overlayIndex 补到当前列表项上（列表可能已换目录，需核对）
     void OnOverlayDone();
@@ -935,6 +938,10 @@ private:
     core::CancellationToken                      m_enumToken;
     std::mutex                                   m_resultMutex;
     std::shared_ptr<shell::EnumerateResult>      m_result;
+
+    // 主枚举世代号：每次 StartEnumeration 递增；后台枚举结果回传时带上当时的号，
+    // 落地时对不上当前号就丢弃，防止旧目录迟到的结果覆盖已经切换后的新目录。
+    std::atomic<unsigned long long>              m_enumBatch{ 0 };
 
     // 主动跳转枚举前备份的上一次成功结果：枚举失败时回填，状态栏 / 导航状态
     // 跟着保留的旧窗口一起退回旧目录，不出现"正在读取…"空挂。
