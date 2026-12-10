@@ -38,6 +38,7 @@
 #include <climits>
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <unordered_set>
 #include <thread>     // 拖出压缩包里的项：解压丢后台线程，主线程刷进度
 #include <atomic>     // 后台线程解压完成标志
@@ -2168,7 +2169,54 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         m_pasteBar.End();
     }
 
-    if (SUCCEEDED(hr))
+    // 整批是否被中止：中止了即使回成功码也算没完成——不能摘行、清剪贴板、记撤销。
+    const bool opAborted = job->opResult.aborted;
+    const bool overallOk = SUCCEEDED(hr) && !opAborted;
+
+    // 路径归一化比较键：去 \\?\ 长路径前缀、去末尾斜杠、转小写（大小写不敏感比较）。
+    // 回调给的解析名和列表里的源路径写法可能略有出入，先归一化再比对。
+    auto normKey = [](const std::wstring& p) -> std::wstring
+    {
+        std::wstring s = p;
+        if (s.compare(0, 4, L"\\\\?\\") == 0)
+        {
+            s = s.substr(4);
+            if (s.compare(0, 4, L"UNC\\") == 0) s = L"\\\\" + s.substr(4);
+        }
+        while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+        for (auto& ch : s) ch = std::towlower(ch);
+        return s;
+    };
+
+    // 逐项完成 / 未完成路径集合（回调给的是源项解析名）。
+    std::unordered_set<std::wstring> finishedKeys, failedKeys;
+    for (const auto& item : job->opResult.items)
+    {
+        if (item.path.empty()) continue;
+        if (item.finished) finishedKeys.insert(normKey(item.path));
+        else               failedKeys.insert(normKey(item.path));
+    }
+    const bool hasPerItem = !job->opResult.items.empty();
+
+    // 判断某源项是否真正完成：先按逐项结果匹配；匹配不到回退整批判定，
+    // 避免回调没给路径时把整批成功的项误判成未完成。
+    auto itemDone = [&](const std::wstring& source) -> bool
+    {
+        if (!hasPerItem) return overallOk;
+        const std::wstring key = normKey(source);
+        if (finishedKeys.count(key)) return true;
+        if (failedKeys.count(key))   return false;
+        return overallOk;
+    };
+
+    // 统计未完成项数（界面提示用）
+    int pendingCount = 0;
+    for (const auto& source : job->sourcePaths)
+    {
+        if (!itemDone(source)) ++pendingCount;
+    }
+
+    if (overallOk)
     {
         // 剪切成功：剪贴板清空，避免再粘一次；其他情况剪贴板保持不变
         if (job->clearClipboardWhenDone)
@@ -2178,7 +2226,9 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
             shellclip::Clear(m_hWnd);   // 和资源管理器一样：剪切粘贴完成后剪贴板就空了
         }
 
-        Logger::Info(L"文件操作完成");
+        Logger::Info(L"文件操作完成：hr=" + Logger::FormatHresult(hr) +
+                     L" 中止=否 逐项=" + std::to_wstring(job->opResult.items.size()) +
+                     L" 未完成=" + std::to_wstring(pendingCount));
 
         // 回填发起时占的那条撤销记录：副本名 / 目标路径这时才拿到。
         // 永久删除、建快捷方式发起时就没占位，这里找不到记录会安全跳过。
@@ -2208,6 +2258,9 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
             {
                 for (const std::wstring& source : job->sourcePaths)
                 {
+                    // 只把确实完成的项记进撤销；未完成的副本/没搬走的源不记账，
+                    // 否则撤销会去删一个根本不存在的目标。
+                    if (!itemDone(source)) continue;
                     // 操作完成后这一项在目标目录里；用户中途改名会导致找不到，
                     // 撤销时那种项就静默跳过，不影响其它项
                     afterPaths.push_back(
@@ -2220,8 +2273,11 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     }
     else
     {
-        // 失败（含用户在进度框点取消）：摘掉发起时占的位置，保留剪贴板可直接重试
-        Logger::Error(L"文件操作失败：" + Logger::FormatHresult(hr));
+        // 失败（含用户在进度框点取消、整批被中止）：摘掉发起时占的位置，
+        // 保留剪贴板可直接重试；未完成的源项留在列表里，不按原清单整体摘除。
+        Logger::Error(L"文件操作未完成：hr=" + Logger::FormatHresult(hr) +
+                      L" 中止=" + std::wstring(opAborted ? L"是" : L"否") +
+                      L" 未完成项=" + std::to_wstring(pendingCount));
         DropPendingUndo(job->id);
     }
 
@@ -2240,15 +2296,22 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     //   移动 → 如果当前目录正好是源目录，把搬走的行摘掉
     //   其余（复制/移动完成）→ 重新枚举一次，但只重绘变化的部分
     // ------------------------------------------------------------
-    if (SUCCEEDED(hr) && job->kind == FileOperationKind::Delete)
+    if (overallOk && job->kind == FileOperationKind::Delete)
     {
         const auto tRm0 = std::chrono::steady_clock::now();
+        size_t removed = 0;
         for (const auto& path : job->sourcePaths)
         {
-            m_fileListView.RemoveItemByPath(path);
+            // 只摘确实删掉的项；个别失败 / 跳过的项留在列表里，不按原清单整体摘除
+            if (itemDone(path))
+            {
+                m_fileListView.RemoveItemByPath(path);
+                ++removed;
+            }
         }
         const auto tRmDone = std::chrono::steady_clock::now();
-        Logger::Info(L"删除后局部移除 " + std::to_wstring(job->sourcePaths.size()) + L" 行（未重扫目录）");
+        Logger::Info(L"删除后局部移除 " + std::to_wstring(removed) + L"/" +
+                     std::to_wstring(job->sourcePaths.size()) + L" 行（未重扫目录）");
         UpdateTitle();
         UpdateStatusBar();
 
@@ -2267,12 +2330,15 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     else
     {
         // 移动：源目录里已经搬走的项，从列表上摘掉
-        if (SUCCEEDED(hr) && job->kind == FileOperationKind::Move)
+        if (overallOk && job->kind == FileOperationKind::Move)
         {
             std::wstring currentDirectory = m_history.Current();
 
             for (const auto& path : job->sourcePaths)
             {
+                // 只摘确实搬走的项；没搬走的源项保留在列表里可重试
+                if (!itemDone(path)) continue;
+
                 std::wstring parent = NavigationHistory::ParentPath(path);
                 if (_wcsicmp(parent.c_str(), currentDirectory.c_str()) == 0)
                 {
@@ -2292,7 +2358,7 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 
         // 复制/移动完成后重新枚举一次：
         // 请求"把新出现的东西选中"（资源管理器粘贴完也是新文件高亮）
-        if (SUCCEEDED(hr))
+        if (overallOk)
         {
             m_selectNewAfterEnum = true;
         }
@@ -2302,11 +2368,17 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
 
     // 复制/移动的目标目录若也被其他标签开着，那份缓存同样已过期，一并清掉（方案一）。
     // 当前目录（源端）在上面的刷新流程里已经兜底清理过，这里只补另一端。
-    if (SUCCEEDED(hr) &&
+    if (overallOk &&
         (job->kind == FileOperationKind::Copy || job->kind == FileOperationKind::Move) &&
         !job->targetDirectory.empty())
     {
         InvalidateOtherTabCaches(job->targetDirectory);
+    }
+
+    // 有未完成项：状态栏给一句明确提示（失败 / 中止 / 个别跳过都覆盖），细节看日志。
+    if (pendingCount > 0)
+    {
+        ShowStatusHint(L"还有 " + std::to_wstring(pendingCount) + L" 项未能完成");
     }
 }
 
@@ -5064,18 +5136,19 @@ void MainWindow::DoPaste()
     Logger::Info(L"开始粘贴 " + std::to_wstring(pasteCount) + L" 项到 " + targetDirectory +
                  (isCut ? L"（移动）" : L"（复制）"));
 
-    StartFileOperation(job, [paths, pidls, targetDirectory, owner, isCut, copyResults, fromPidl]() -> HRESULT
+    StartFileOperation(job, [paths, pidls, targetDirectory, owner, isCut, copyResults, fromPidl, job]() -> HRESULT
     {
         if (fromPidl)
         {
+            // PIDL 虚拟通道本轮不接逐项结果，维持整批码口径
             return isCut
                    ? shellops::MoveItemsByPidls(pidls, targetDirectory, owner)
                    : shellops::CopyItemsByPidls(pidls, targetDirectory, owner, copyResults.get());
         }
 
         return isCut
-               ? shellops::MoveItems(paths, targetDirectory, owner)
-               : shellops::CopyItems(paths, targetDirectory, owner, copyResults.get());
+               ? shellops::MoveItems(paths, targetDirectory, owner, &job->opResult)
+               : shellops::CopyItems(paths, targetDirectory, owner, copyResults.get(), &job->opResult);
     });
 }
 
@@ -5837,7 +5910,7 @@ void MainWindow::DoDelete(bool permanent)
     Logger::Info(std::wstring(permanent ? L"开始永久删除 " : L"开始删除 ") +
                  std::to_wstring(selected.size()) + L" 项");
 
-    StartFileOperation(job, [selected, pidls, owner, inRecycleBin, permanent]() -> HRESULT
+    StartFileOperation(job, [selected, pidls, owner, inRecycleBin, permanent, job]() -> HRESULT
     {
         // 回收站：整批 PIDL 交 IFileOperation 一次删除；确认框已在上面 UI 线程弹过
         if (inRecycleBin)
@@ -5848,10 +5921,10 @@ void MainWindow::DoDelete(bool permanent)
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框
         if (permanent)
         {
-            return shellops::DeleteItemsPermanently(selected, owner);
+            return shellops::DeleteItemsPermanently(selected, owner, &job->opResult);
         }
 
-        return shellops::DeleteItems(selected, owner);
+        return shellops::DeleteItems(selected, owner, &job->opResult);
     });
 }
 
@@ -9674,11 +9747,11 @@ void MainWindow::PerformDropFromOutside(const std::vector<std::wstring>& sources
     auto copyResults = std::make_shared<std::vector<std::wstring>>();
     job->copyResults = isMove ? nullptr : copyResults;
 
-    StartFileOperation(job, [usableSources, targetDirectory, owner, isMove, copyResults]() -> HRESULT
+    StartFileOperation(job, [usableSources, targetDirectory, owner, isMove, copyResults, job]() -> HRESULT
     {
         return isMove
-               ? shellops::MoveItems(usableSources, targetDirectory, owner)
-               : shellops::CopyItems(usableSources, targetDirectory, owner, copyResults.get());
+               ? shellops::MoveItems(usableSources, targetDirectory, owner, &job->opResult)
+               : shellops::CopyItems(usableSources, targetDirectory, owner, copyResults.get(), &job->opResult);
     });
 
     // 目标目录正好是当前显示的目录，完成刷新后要选中新出现的项

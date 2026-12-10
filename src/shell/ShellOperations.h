@@ -26,24 +26,55 @@
 namespace shellops
 {
 
+// ----------------------------------------------------------------------------
+// 一次批量操作的结果（进度回调逐项采集 + 整批中止状态）
+//
+// 【为什么不只看整批返回码】
+//   IFileOperation 在操作被用户中止、或某几项失败/跳过时，整批也可能回一个成功码。
+//   只看 SUCCEEDED(hr) 会把"没删干净的项"误当成已完成摘行、清剪贴板、记假撤销。
+//   这里把整批返回码、是否被中止、逐项结果都带回去，由收尾方按"确实完成"的项处理。
+// ----------------------------------------------------------------------------
+
+// 单项操作结果：进度回调逐项采集到的源项路径与该项状态
+struct ItemOpResult
+{
+    std::wstring path;          // 源项文件系统路径（回调能解析到才填，否则空）
+    HRESULT      hr = E_FAIL;   // 该项操作返回码
+    bool         finished = false; // 是否真正完成（finished 口径，见 ShellOperations.cpp）
+};
+
+// 整批操作结果
+struct OpResult
+{
+    HRESULT                    hr = E_FAIL;     // PerformOperations 整批返回码
+    bool                       aborted = false; // GetAnyOperationsAborted：用户/系统中止
+    std::vector<ItemOpResult>  items;           // 逐项结果（进度回调采集）
+};
+
 // 把若干项复制到目标目录
 // owner：主窗口句柄，系统的进度框/确认框会挂在它上面
 // outCopiedPaths：可选出参，回传同目录复制时系统自动改名后的真实副本完整路径
 //   （如「报告 - 副本.docx」）；跨目录复制名字不变，不填，由调用方按原名拼。
 //   撤销复制要按这份真实路径删副本，填原名会误删到原版。
+// result：可选出参，带回整批中止状态与逐项完成结果；不需要就传空。
 // 返回 S_OK 表示成功；用户在冲突框里点了"取消"会返回一个失败码
 HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
                   HWND owner,
-                  std::vector<std::wstring>* outCopiedPaths = nullptr);
+                  std::vector<std::wstring>* outCopiedPaths = nullptr,
+                  OpResult* result = nullptr);
 
 // 把若干项移动到目标目录（剪切粘贴用这个）
+// result：可选出参，带回整批中止状态与逐项完成结果；不需要就传空。
 HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
-                  HWND owner);
+                  HWND owner,
+                  OpResult* result = nullptr);
 
 // 删除若干项（进回收站，可撤销）
-HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner);
+// result：可选出参，带回整批中止状态与逐项完成结果；不需要就传空。
+HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner,
+                    OpResult* result = nullptr);
 
 // 判断路径所在卷是否提供回收站（本地盘/可移动盘有；网络共享等不提供）。
 // 不支持回收站的卷上删除是永久删除、不可撤销，调用方据此决定要不要记撤销。
@@ -58,7 +89,9 @@ bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths);
 // 和 DeleteItems 只差标志位：不带 FOF_ALLOWUNDO（不进回收站），
 // 也不带 FOF_NOCONFIRMATION（让 Shell 自己弹"确实要永久删除这些项吗？"）。
 // 确认框就是系统那个，和资源管理器 Shift+Delete 的体验一致。
-HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner);
+// result：可选出参，带回整批中止状态与逐项完成结果；不需要就传空。
+HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner,
+                              OpResult* result = nullptr);
 
 // ----------------------------------------------------------------------------
 // 按「绝对 PIDL」复制 / 移动到目标目录（回收站等虚拟命名空间内部粘贴专用）

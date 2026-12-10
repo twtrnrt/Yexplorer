@@ -55,6 +55,7 @@ namespace ui { class ShellWindowHost; }
 #include "ui/MenuIcons.h"
 #include "ui/PasteProgressBar.h"
 #include "shell/ShellNew.h"
+#include "shell/ShellOperations.h"   // shellops::OpResult：作业带回的整批中止状态与逐项结果
 
 // 子控件 ID
 static const int kControlIdBack    = 1001;
@@ -1047,6 +1048,10 @@ private:
         std::thread                                  thread;
         std::atomic<bool>                            running{ true };
         HRESULT                                      result = E_FAIL;
+
+        // 后台操作带回的整批结果：是否被中止、逐项完成 / 失败情况。
+        // 收尾只对确认完成的项摘行、记撤销；取消 / 部分失败的项保留在列表里可重试。
+        shellops::OpResult                           opResult;
     };
 
     // 复制/移动完成后的那次刷新，是否要把"新出现的项"选中（和资源管理器一致）

@@ -24,6 +24,7 @@
 #include <vector>
 #include <cstring>
 #include <chrono>
+#include <mutex>
 
 #include "core/Logger.h"   // 删除 / 撤销分段计时诊断日志
 #include "core/PathUtil.h"   // MakeLongPath：包内解压路径可能超过 260
@@ -412,6 +413,195 @@ HRESULT CreateFileOperation(wil::com_ptr<IFileOperation>& operation, DWORD flags
     return operation->SetOperationFlags(flags);
 }
 
+// ----------------------------------------------------------------------------
+// 逐项完成口径：判断某项是否真正完成
+//
+// 跳过 / 重试 / 未处理 / 排队待处理这些"看着是成功码"的状态不算完成；
+// 目标项已经不在（链接目标本批先被删了）算完成，避免重复报错。
+// 口径对照资源管理器与 Arke 的 finished()：只把可落地的成功算完成。
+// ----------------------------------------------------------------------------
+bool ItemFinished(HRESULT hr)
+{
+    // 项已不存在：算完成（和资源管理器口径一致）
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+        hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+    {
+        return true;
+    }
+    if (FAILED(hr))
+    {
+        return false;
+    }
+    switch (hr)
+    {
+    case COPYENGINE_S_USER_IGNORED: // 用户在冲突框点了"跳过"
+    case COPYENGINE_S_USER_RETRY:   // 提示重试，还没成
+    case COPYENGINE_S_NOT_HANDLED:  // 引擎没处理这项
+    case COPYENGINE_S_PENDING:      // 排队待处理
+        return false;
+    default:
+        return true;
+    }
+}
+
+// 从 IShellItem 取文件系统路径；取不到（虚拟项）兜底取解析名；都没有返回空串
+std::wstring ItemPathOf(IShellItem* item)
+{
+    if (item == nullptr)
+    {
+        return L"";
+    }
+    PWSTR psz = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz != nullptr)
+    {
+        std::wstring path(psz);
+        ::CoTaskMemFree(psz);
+        return path;
+    }
+    if (psz != nullptr)
+    {
+        ::CoTaskMemFree(psz);
+    }
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &psz)) && psz != nullptr)
+    {
+        std::wstring path(psz);
+        ::CoTaskMemFree(psz);
+        return path;
+    }
+    if (psz != nullptr)
+    {
+        ::CoTaskMemFree(psz);
+    }
+    return L"";
+}
+
+// ----------------------------------------------------------------------------
+// 手写 IFileOperationProgressSink：在 Post*Item 回调里逐项采集结果。
+//
+// 回调由后台 STA 线程串行触发；这里仍加一把锁，防极端情况下的并发写。
+// 引用计数照 MenuInventory / ShellDragDrop 里既有 COM 对象的写法，用原子加减。
+// ----------------------------------------------------------------------------
+class OperationSink : public IFileOperationProgressSink
+{
+public:
+    explicit OperationSink(shellops::OpResult* result) : m_result(result), m_ref(1) {}
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IFileOperationProgressSink)
+        {
+            *ppv = static_cast<IFileOperationProgressSink*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override
+    {
+        return ::InterlockedIncrement(&m_ref);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG ref = ::InterlockedDecrement(&m_ref);
+        if (ref == 0) delete this;
+        return ref;
+    }
+
+    // 生命周期 / 进度：不关心，直接放行
+    HRESULT STDMETHODCALLTYPE StartOperations() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE UpdateProgress(UINT, UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResetTimer() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PauseTimer() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
+
+    // Pre*：不关心
+    HRESULT STDMETHODCALLTYPE PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD, IShellItem*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+
+    // Post*：采集源项路径与该项返回码，按完成口径记进结果
+    HRESULT STDMETHODCALLTYPE PostRenameItem(DWORD, IShellItem* psiItem, LPCWSTR,
+                                              HRESULT hr, IShellItem*) override
+    { Record(psiItem, hr); return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR,
+                                           HRESULT hr, IShellItem*) override
+    { Record(psiItem, hr); return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR,
+                                           HRESULT hr, IShellItem*) override
+    { Record(psiItem, hr); return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* psiItem,
+                                             HRESULT hr, IShellItem*) override
+    { Record(psiItem, hr); return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD,
+                                           HRESULT, IShellItem*) override
+    { return S_OK; }
+
+private:
+    void Record(IShellItem* psiItem, HRESULT hr)
+    {
+        if (m_result == nullptr) return;
+
+        shellops::ItemOpResult rec;
+        rec.path = ItemPathOf(psiItem);
+        rec.hr = hr;
+        rec.finished = ItemFinished(hr);
+
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_result->items.push_back(std::move(rec));
+    }
+
+    shellops::OpResult* m_result;
+    std::mutex          m_mutex;
+    long                m_ref;
+};
+
+// 挂上进度回调；result 为空则不挂。cookie 出参，结束后交给 CompleteOperation 解绑。
+void AttachSink(IFileOperation* operation, shellops::OpResult* result,
+                wil::com_ptr<OperationSink>& sink, DWORD& cookie)
+{
+    cookie = 0;
+    if (result == nullptr)
+    {
+        return;
+    }
+    sink = wil::com_ptr<OperationSink>(new OperationSink(result));
+    operation->Advise(sink.get(), &cookie);
+}
+
+// PerformOperations 结束后：回填整批返回码、是否被中止，解绑进度回调。
+void CompleteOperation(IFileOperation* operation, shellops::OpResult* result,
+                       HRESULT hr, DWORD cookie)
+{
+    if (result == nullptr)
+    {
+        return;
+    }
+    result->hr = hr;
+
+    BOOL aborted = FALSE;
+    if (SUCCEEDED(operation->GetAnyOperationsAborted(&aborted)))
+    {
+        result->aborted = aborted != FALSE;
+    }
+
+    if (cookie != 0)
+    {
+        operation->Unadvise(cookie);
+    }
+}
+
 } // namespace
 
 namespace shellops
@@ -423,7 +613,8 @@ namespace shellops
 HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
                   HWND owner,
-                  std::vector<std::wstring>* outCopiedPaths)
+                  std::vector<std::wstring>* outCopiedPaths,
+                  shellops::OpResult* result)
 {
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
@@ -431,6 +622,11 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+
+    // 挂上逐项结果回调（不需要结果时不挂）
+    wil::com_ptr<OperationSink> sink;
+    DWORD sinkCookie = 0;
+    AttachSink(operation.get(), result, sink, sinkCookie);
 
     wil::com_ptr<IShellItem> target;
     hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
@@ -486,7 +682,9 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
             }
         }
 
-        return operation->PerformOperations();
+        hr = operation->PerformOperations();
+        CompleteOperation(operation.get(), result, hr, sinkCookie);
+        return hr;
     }
 
     // ------------------------------------------------------------------
@@ -505,7 +703,9 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
         return hr;
     }
 
-    return operation->PerformOperations();
+    hr = operation->PerformOperations();
+    CompleteOperation(operation.get(), result, hr, sinkCookie);
+    return hr;
 }
 
 // ============================================================================
@@ -513,7 +713,8 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
 // ============================================================================
 HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
                   const std::wstring& targetDirectory,
-                  HWND owner)
+                  HWND owner,
+                  shellops::OpResult* result)
 {
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
@@ -521,6 +722,11 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+
+    // 挂上逐项结果回调（不需要结果时不挂）
+    wil::com_ptr<OperationSink> sink;
+    DWORD sinkCookie = 0;
+    AttachSink(operation.get(), result, sink, sinkCookie);
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArray(sourcePaths, items.put());
@@ -543,7 +749,9 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
         return hr;
     }
 
-    return operation->PerformOperations();
+    hr = operation->PerformOperations();
+    CompleteOperation(operation.get(), result, hr, sinkCookie);
+    return hr;
 }
 
 // ============================================================================
@@ -698,26 +906,36 @@ bool HasUnsupportedRecycleBinVolume(const std::vector<std::wstring>& paths)
     return false;
 }
 
-HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
+HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner,
+                    shellops::OpResult* result)
 {
     const auto t0 = std::chrono::steady_clock::now();
     wil::com_ptr<IFileOperation> operation;
 
-    // FOF_ALLOWUNDO        ：能撤销（删除进回收站，而不是直接抹掉）
-    // FOF_NOCONFIRMATION   ：不弹"确实要删除吗"，和资源管理器一致。
-    // 若有路径落在不支持回收站的卷（如网络盘），删除后不可恢复，
-    // 这时去掉 NOCONFIRMATION，放开系统确认框让用户明确确认一次。
+    // 这批路径里是否有落在「不支持回收站」卷上的项（网络盘 / 光盘 / RAM 盘等）。
     // 按卷去重判断：同一卷只查一次，不逐项重复问。
     const bool needConfirm = HasUnsupportedRecycleBinVolume(paths);
     const auto tVolume = std::chrono::steady_clock::now();
 
-    const UINT flags = FOF_ALLOWUNDO | (needConfirm ? 0u : FOF_NOCONFIRMATION);
+    // 标志必须跟卷能不能进回收站严格对齐（这是网络盘删除残留空壳的根因）：
+    //   · 可回收卷（本地固定盘）：FOF_ALLOWUNDO 进回收站、可撤销；
+    //     加 FOF_NOCONFIRMATION 不弹框，和资源管理器普通删除一致。
+    //   · 不可回收卷（网络盘等）：不能带 FOF_ALLOWUNDO——否则 Shell 仍按"进回收站"
+    //     规划删除，去登记那个积压 / 有孤立元数据的回收站，目录本体在登记环节失败、
+    //     留个空壳，整批还回成功码。这里直接按永久删除提交；也不带 NOCONFIRMATION，
+    //     保留系统原生"确实要永久删除吗"确认框，让用户明确确认一次。
+    const UINT flags = needConfirm ? 0u : (FOF_ALLOWUNDO | FOF_NOCONFIRMATION);
     HRESULT hr = CreateFileOperation(operation, flags, owner);
     if (FAILED(hr))
     {
         return hr;
     }
     const auto tCreate = std::chrono::steady_clock::now();
+
+    // 挂上逐项结果回调（不需要结果时不挂）
+    wil::com_ptr<OperationSink> sink;
+    DWORD sinkCookie = 0;
+    AttachSink(operation.get(), result, sink, sinkCookie);
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArray(paths, items.put());
@@ -734,6 +952,7 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
     }
 
     hr = operation->PerformOperations();
+    CompleteOperation(operation.get(), result, hr, sinkCookie);
     const auto tDone = std::chrono::steady_clock::now();
 
     auto elapsedMs = [](const std::chrono::steady_clock::time_point& a,
@@ -741,9 +960,21 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
     {
         return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
     };
+
+    // 完成 / 未完成项数：收尾方按这份清单摘行、记账，避免把残留空壳误当成已删
+    size_t doneCount = 0;
+    if (result != nullptr)
+    {
+        for (const auto& item : result->items)
+        {
+            if (item.finished) ++doneCount;
+        }
+    }
     Logger::Info(L"[删除计时] " + std::to_wstring(paths.size()) + L" 项 卷判断=" + elapsedMs(t0, tVolume) +
                  L"ms 建操作=" + elapsedMs(tVolume, tCreate) + L"ms 打包项=" + elapsedMs(tCreate, tArray) +
-                 L"ms Perform=" + elapsedMs(tArray, tDone) + L"ms 总=" + elapsedMs(t0, tDone) + L"ms");
+                 L"ms Perform=" + elapsedMs(tArray, tDone) + L"ms 总=" + elapsedMs(t0, tDone) + L"ms" +
+                 L" 中止=" + std::wstring(result != nullptr && result->aborted ? L"是" : L"否") +
+                 L" 完成=" + std::to_wstring(doneCount) + L"/" + std::to_wstring(result != nullptr ? result->items.size() : 0));
 
     return hr;
 }
@@ -757,7 +988,8 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner)
 // 这样确认框就是系统那个，和资源管理器 Shift+Delete 的体验一致。
 // 注意：这条路径不可撤销，调用方要确保用户是一次明确的操作。
 // ============================================================================
-HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner)
+HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner,
+                              shellops::OpResult* result)
 {
     wil::com_ptr<IFileOperation> operation;
 
@@ -766,6 +998,11 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
     {
         return hr;
     }
+
+    // 挂上逐项结果回调（不需要结果时不挂）
+    wil::com_ptr<OperationSink> sink;
+    DWORD sinkCookie = 0;
+    AttachSink(operation.get(), result, sink, sinkCookie);
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArray(paths, items.put());
@@ -780,7 +1017,9 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
         return hr;
     }
 
-    return operation->PerformOperations();
+    hr = operation->PerformOperations();
+    CompleteOperation(operation.get(), result, hr, sinkCookie);
+    return hr;
 }
 
 // ============================================================================
