@@ -1089,245 +1089,35 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
 }
 
 // ============================================================================
-// 回收站项删除：逐项走回收站自己的「删除」动词
-//
-// 为什么不能整批、不能用 IFileOperation::DeleteItems：
-//   1) IFileOperation::DeleteItems 对回收站命名空间项是空转的：copy engine 会先把项
-//      映射回「删除前的原路径」，那个路径早就没了，于是整批什么都不做却仍返回 S_OK。
-//      实测：执行 hr=0x00000000，核对「已删除=0 仍存在=6」。
-//   2) 把多项塞进同一个菜单对象（GetUIObjectOf 一次传 cidl>1）也不删：多选菜单里的
-//      delete 落到通用删除处理器，还是空转（实测 hr=0，已删除=0 仍存在=8）。
-//   3) 单项菜单里的 delete 才是回收站文件夹自己的处理器，它知道 $I（元数据）和
-//      $R（内容）要配对清掉 —— 这条就是这次改动前一直能删掉的通道。
-//
-// 所以一项一项执行。单项慢一点，但真能删；同一批里前一项弹的确认框会被后续调用复用。
-// 返回 true 表示该项的 delete 动词调用成功（是否真删掉仍由调用方事后核对）。
-// ============================================================================
-bool DeleteOneByMenuVerb(PIDLIST_ABSOLUTE absPidl, HWND owner, HRESULT& invokeHr)
-{
-    invokeHr = E_FAIL;
-
-    wil::com_ptr<IShellFolder> parent;
-    PCITEMID_CHILD             child = nullptr;
-    if (FAILED(::SHBindToParent(absPidl, IID_IShellFolder, parent.put_void(), &child)) ||
-        child == nullptr)
-    {
-        return false;
-    }
-
-    wil::com_ptr<IContextMenu> contextMenu;
-    if (FAILED(parent->GetUIObjectOf(owner, 1, &child, IID_IContextMenu, nullptr,
-                                     contextMenu.put_void())) ||
-        !contextMenu)
-    {
-        return false;
-    }
-
-    // 探菜单：只为查 "delete" 动词的序号，不真的弹菜单
-    HMENU menu = ::CreatePopupMenu();
-    if (menu == nullptr)
-    {
-        return false;
-    }
-
-    const int    idMax = contextMenu->QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
-    int          deleteId  = 0;
-    std::wstring seenVerbs;   // 找不到时把实际动词名打进日志，便于下一步定位
-    for (int id = 1; id < idMax; ++id)
-    {
-        wchar_t verb[128] = {};
-        if (FAILED(contextMenu->GetCommandString(static_cast<UINT_PTR>(id - 1), GCS_VERBW, nullptr,
-                                                 reinterpret_cast<LPSTR>(verb),
-                                                 static_cast<UINT>(ARRAYSIZE(verb)))))
-        {
-            continue;
-        }
-        if (verb[0] == L'\0')
-        {
-            continue;
-        }
-
-        std::wstring lower(verb);
-        for (auto& ch : lower)
-        {
-            ch = static_cast<wchar_t>(::towlower(ch));
-        }
-
-        if (!seenVerbs.empty())
-        {
-            seenVerbs += L",";
-        }
-        seenVerbs += verb;
-
-        if (lower == L"delete")
-        {
-            deleteId = id;
-            break;
-        }
-    }
-    ::DestroyMenu(menu);
-
-    if (deleteId == 0)
-    {
-        Logger::Warn(L"回收站删除：菜单里没有 delete 动词，现有动词=" +
-                     (seenVerbs.empty() ? std::wstring(L"(空)") : seenVerbs));
-        return false;
-    }
-
-    CMINVOKECOMMANDINFOEX info = {};
-    info.cbSize = sizeof(info);
-    // 0x00004000 = CMIC_MASK_UNICODE      按 lpVerbW 走宽字符
-    // 0x00000400 = CMIC_MASK_FLAG_NO_UI   不让外壳扩展自己弹错误框；删除确认本程序已弹过
-    info.fMask   = 0x00004000 | 0x00000400;
-    info.hwnd    = owner;
-    info.lpVerb  = MAKEINTRESOURCEA(deleteId - 1);   // 动词按菜单序号偏移传
-    info.lpVerbW = MAKEINTRESOURCEW(deleteId - 1);
-    info.nShow   = SW_SHOWNORMAL;
-
-    invokeHr = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info));
-    return SUCCEEDED(invokeHr);
-}
-
-// ============================================================================
 // 按 PIDL 批量永久删除（回收站多选删除）
 // ============================================================================
 HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                           HWND owner,
-                           std::vector<std::wstring>* removedPaths)
+                           HWND owner)
 {
-    if (removedPaths != nullptr)
+    wil::com_ptr<IFileOperation> operation;
+
+    // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站）。
+    // 回收站项不挂原生确认框，删除前的批量确认由调用方（MainWnd.DoDelete）统一弹。
+    HRESULT hr = CreateFileOperation(operation, 0, owner);
+    if (FAILED(hr))
     {
-        removedPaths->clear();
+        return hr;
     }
 
-    // ------------------------------------------------------------
-    // 删除前先把每个 PIDL 解析成 $R 路径存档
-    //
-    // 两个用途：
-    //   1) 核对 PIDL 本身是否有效（解析不出路径说明给错了项，先记日志排查）；
-    //   2) 删除后按这个路径检查文件还在不在，判断该项到底有没有被删掉。
-    // 解析失败不中断删除，只记为「未知」，事后按未完成处理。
-    // ------------------------------------------------------------
-    std::vector<std::wstring> probePaths(pidlBytes.size());
-    size_t unresolved = 0;
-    for (size_t i = 0; i < pidlBytes.size(); ++i)
+    wil::com_ptr<IShellItemArray> items;
+    hr = CreateItemArrayFromPidls(pidlBytes, items.put());
+    if (FAILED(hr))
     {
-        const auto& bytes = pidlBytes[i];
-        if (bytes.size() < sizeof(USHORT) * 2)
-        {
-            ++unresolved;
-            continue;
-        }
-        PIDLIST_ABSOLUTE abs = static_cast<PIDLIST_ABSOLUTE>(::CoTaskMemAlloc(bytes.size()));
-        if (abs == nullptr)
-        {
-            ++unresolved;
-            continue;
-        }
-        std::memcpy(abs, bytes.data(), bytes.size());
-        wil::com_ptr<IShellItem> item;
-        if (SUCCEEDED(::SHCreateItemFromIDList(abs, IID_PPV_ARGS(item.put()))))
-        {
-            probePaths[i] = ItemPathOf(item.get());
-        }
-        ::CoTaskMemFree(abs);
-        if (probePaths[i].empty())
-        {
-            ++unresolved;
-        }
+        return hr;
     }
 
-    Logger::Info(L"回收站删除：PIDL " + std::to_wstring(pidlBytes.size()) +
-                 L" 项，其中解析不出路径 " + std::to_wstring(unresolved) + L" 项");
-    // 只打前几条，避免几百项时把日志刷爆
-    for (size_t i = 0; i < probePaths.size() && i < 5; ++i)
+    hr = operation->DeleteItems(items.get());
+    if (FAILED(hr))
     {
-        Logger::Info(L"回收站删除：待删路径 [" + std::to_wstring(i) + L"] = " + probePaths[i]);
+        return hr;
     }
 
-    // ------------------------------------------------------------
-    // 执行删除：逐项走回收站自己的 delete 动词（真正有效的通道）
-    // 不整批：多选菜单里的 delete 会落到通用删除处理器，实测空转。
-    // 每项跑完给消息泵一次机会，避免几百项时界面假死。
-    // ------------------------------------------------------------
-    HRESULT performHr = E_FAIL;
-    int     verbOk    = 0;
-    int     verbFail  = 0;
-    for (const auto& bytes : pidlBytes)
-    {
-        if (bytes.size() < sizeof(USHORT) * 2)
-        {
-            ++verbFail;
-            continue;
-        }
-        PIDLIST_ABSOLUTE abs = static_cast<PIDLIST_ABSOLUTE>(::CoTaskMemAlloc(bytes.size()));
-        if (abs == nullptr)
-        {
-            ++verbFail;
-            continue;
-        }
-        std::memcpy(abs, bytes.data(), bytes.size());
-
-        HRESULT oneHr = E_FAIL;
-        if (DeleteOneByMenuVerb(abs, owner, oneHr))
-        {
-            ++verbOk;
-            performHr = oneHr;
-        }
-        else
-        {
-            ++verbFail;
-            if (FAILED(oneHr))
-            {
-                performHr = oneHr;
-            }
-        }
-        ::CoTaskMemFree(abs);
-
-        // 让后台线程的消息泵转一下（进度框、确认框里的事件都靠它）
-        ::MsgWaitForMultipleObjectsEx(0, nullptr, 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-    }
-
-    Logger::Info(L"回收站删除：逐项 delete 动词 成功=" + std::to_wstring(verbOk) +
-                 L" 失败=" + std::to_wstring(verbFail) +
-                 L"，最后一个 hr=" + Logger::FormatHresult(performHr));
-
-    // ------------------------------------------------------------
-    // 删除后逐项核对：只有真的不在了才算删掉
-    //
-    // 任何一个删除通道返回成功都只代表"没报错"，不代表每一项都落地
-    // （回收站命名空间里出现过整批无动作但仍返回 S_OK）。不核对就会出现
-    // "界面上删了、下次刷新又回来"。核对结果原样回传给界面决定摘哪些行。
-    // ------------------------------------------------------------
-    size_t gone = 0, still = 0, unknown = 0;
-    for (const auto& path : probePaths)
-    {
-        if (path.empty())
-        {
-            ++unknown;
-            continue;
-        }
-        const DWORD attr = ::GetFileAttributesW(pathutil::MakeLongPath(path).c_str());
-        if (attr == INVALID_FILE_ATTRIBUTES)
-        {
-            ++gone;
-            if (removedPaths != nullptr)
-            {
-                removedPaths->push_back(path);
-            }
-        }
-        else
-        {
-            ++still;
-        }
-    }
-
-    Logger::Info(L"回收站删除：执行 hr=" + Logger::FormatHresult(performHr) +
-                 L"，核对 已删除=" + std::to_wstring(gone) +
-                 L" 仍存在=" + std::to_wstring(still) +
-                 L" 无法核对=" + std::to_wstring(unknown));
-
-    return performHr;
+    return operation->PerformOperations();
 }
 
 // ============================================================================
@@ -1363,10 +1153,9 @@ HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlB
     }
 
     wil::com_ptr<IFileOperation> operation;
-    // 不弹确认、不弹错误 UI：还原是 Shell 已知的安全动作，整批交一个进度框统一呈现
-    HRESULT hr = CreateFileOperation(operation,
-                                     FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI,
-                                     owner);
+    // 撞名时交给原生冲突框（替换 / 跳过 / 比较后保留两者），不再用 NOCONFIRMATION 自动确认、
+    // 也不隐藏错误 UI；标志口径和复制 / 移动路径保持一致，只保留允许撤销。
+    HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
     if (FAILED(hr))
     {
         return hr;

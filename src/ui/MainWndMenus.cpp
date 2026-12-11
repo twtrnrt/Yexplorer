@@ -758,23 +758,30 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
     specs.push_back(MakeItem(L"paste", L"粘贴(&P)", kCommandPaste, MF_STRING,
                              pasteAllowed && shellclip::HasFiles()));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    // 回收站不给撤销 / 恢复（连「去回收站撤销」分支一起去掉）：里面没有可撤销的本程序操作
+    if (!IsRecycleBinPath())
+    {
+        specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
+        specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    }
 
     // 虚拟文件夹（此电脑、控制面板这类）里不能建文件，置灰（和资源管理器一致）
     const bool canCreate = !currentPath.empty() &&
                            currentPath.compare(0, 2, L"::") != 0 &&
                            currentPath.compare(0, 6, L"shell:") != 0;
+    // 回收站不提供新建文件夹 / 新建子菜单：被删项还原走「还原」，不在这里建新东西
     specs.push_back(MakeItem(L"newFolder", L"新建文件夹(&N)", kCommandNewFolder,
-                             MF_STRING | (canCreate ? 0u : MF_GRAYED)));
+                             MF_STRING | (canCreate ? 0u : MF_GRAYED),
+                             !IsRecycleBinPath()));
 
     specs.push_back(MakeSubmenu(L"new", L"新建(&W)",
-        [this](HMENU sub) { FillNewMenuContents(sub); }));
+        [this](HMENU sub) { FillNewMenuContents(sub); },
+        !IsRecycleBinPath()));
 
-    // 「在终端中打开」：只在真实文件系统目录里给
+    // 「在终端中打开」：只在真实文件系统目录里给；回收站是虚拟命名空间，不给
     specs.push_back(MakeItem(L"terminal", L"在终端中打开", kCommandOpenTerminal,
                              MF_STRING,
-                             pasteAllowed && shell::IsFileSystemPath(currentPath)));
+                             !IsRecycleBinPath() && pasteAllowed && shell::IsFileSystemPath(currentPath)));
 
     specs.push_back(MakeItem(L"properties", L"属性(&S)", kCommandProperties));
     return specs;
@@ -795,12 +802,14 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
         specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
     }
 
-    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
+    // 回收站项不直接打开（双击走属性窗），这里整条隐藏
+    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen,
+                             MF_STRING, !IsRecycleBinPath()));
 
-    // 压缩包文件本身和文件夹一样，也能「在新窗口中打开」（Ctrl+双击同理）
+    // 压缩包文件本身和文件夹一样，也能「在新窗口中打开」（Ctrl+双击同理）；回收站不给
     specs.push_back(MakeItem(L"openInNewWindow", L"在新窗口中打开(&N)",
                              kCommandOpenInNewWindow, MF_STRING,
-                             m_menuPrimaryIsContainerFile));
+                             !IsRecycleBinPath() && m_menuPrimaryIsContainerFile));
 
     // 打开方式：只给"普通文件"；菜单内容全部来自内存里的账本，零成本
     const std::wstring extension = shell::ExtensionKeyForPath(filePath);
@@ -817,14 +826,22 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
                              MF_STRING, !IsRecycleBinPath()));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    // 回收站不给撤销 / 恢复
+    if (!IsRecycleBinPath())
+    {
+        specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
+        specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    }
 
-    // 按住 Shift 弹的菜单：「删除」改为永久删除（文字不变，行为变，和资源管理器一致）
-    specs.push_back(MakeItem(L"delete", L"删除(&D)",
+    // 按住 Shift 弹的菜单：「删除」改为永久删除（行为变，和资源管理器一致）。
+    // 回收站里的删除本来就是永久删除，菜单文案直接写成「永久删除」。
+    specs.push_back(MakeItem(L"delete",
+                             IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete));
 
-    specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename));
+    // 回收站项不允许重命名
+    specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename,
+                             MF_STRING, !IsRecycleBinPath()));
     specs.push_back(MakeItem(L"properties", L"属性(&S)", kCommandProperties));
     return specs;
 }
@@ -845,9 +862,11 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
         specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
     }
 
-    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
+    // 回收站文件夹不直接打开（双击走属性窗），打开 / 在新窗口中打开都隐藏
+    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen,
+                             MF_STRING, !IsRecycleBinPath()));
     specs.push_back(MakeItem(L"openInNewWindow", L"在新窗口中打开(&N)",
-                             kCommandOpenInNewWindow));
+                             kCommandOpenInNewWindow, MF_STRING, !IsRecycleBinPath()));
 
     // 「主文件夹」里的系统入口（桌面 / 文档 / 下载 / 图片 / 音乐…）不给「剪切」和「删除」
     specs.push_back(MakeItem(L"cut", L"剪切(&T)", kCommandCut,
@@ -859,18 +878,27 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
                              MF_STRING, !IsRecycleBinPath()));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    // 回收站不给撤销 / 恢复
+    if (!IsRecycleBinPath())
+    {
+        specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
+        specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    }
 
-    specs.push_back(MakeItem(L"delete", L"删除(&D)",
+    // 回收站里的删除本来就是永久删除，文案写成「永久删除」
+    specs.push_back(MakeItem(L"delete",
+                             IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete,
                              MF_STRING, !m_menuSuppressDeleteCut));
 
-    specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename));
+    // 回收站项不允许重命名
+    specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename,
+                             MF_STRING, !IsRecycleBinPath()));
 
-    // 「在终端中打开」：文件夹是真实目录，可以直接当终端的工作目录
+    // 「在终端中打开」：文件夹是真实目录，可以直接当终端的工作目录；回收站不给
     specs.push_back(MakeItem(L"terminal", L"在终端中打开", kCommandOpenTerminal,
-                             MF_STRING, shell::IsFileSystemPath(folderPath)));
+                             MF_STRING,
+                             !IsRecycleBinPath() && shell::IsFileSystemPath(folderPath)));
 
     specs.push_back(MakeItem(L"properties", L"属性(&S)", kCommandProperties));
     return specs;
@@ -891,7 +919,9 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
         specs.insert(specs.begin(), MakeItem(L"restore", L"还原(&R)", kCommandRestore));
     }
 
-    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen));
+    // 回收站多选不直接打开
+    specs.push_back(MakeItem(L"open", L"打开(&O)", kCommandOpen,
+                             MF_STRING, !IsRecycleBinPath()));
 
     // 多选：只要里面有一项不能复制/剪切（驱动器、控制面板等），整条就灰掉
     const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
@@ -912,13 +942,21 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
     specs.push_back(MakeItem(L"copyPath", L"复制文件路径(&A)", kCommandCopyPath,
                              MF_STRING, !IsRecycleBinPath()));
 
-    specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
-    specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    // 回收站不给撤销 / 恢复
+    if (!IsRecycleBinPath())
+    {
+        specs.push_back(MakeUndoRedoSpec(false, m_undo.TopUndo(), kCommandUndo, m_recycleBranch));
+        specs.push_back(MakeUndoRedoSpec(true, m_undo.TopRedo(), kCommandRedo, m_recycleBranch));
+    }
 
-    specs.push_back(MakeItem(L"delete", L"删除(&D)",
+    // 回收站里的删除本来就是永久删除，文案写成「永久删除」
+    specs.push_back(MakeItem(L"delete",
+                             IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete));
 
-    specs.push_back(MakeItem(L"batchRename", L"批量重命名(&R)", kCommandBatchRename));
+    // 回收站不提供批量重命名
+    specs.push_back(MakeItem(L"batchRename", L"批量重命名(&R)", kCommandBatchRename,
+                             MF_STRING, !IsRecycleBinPath()));
     specs.push_back(MakeItem(L"properties", L"属性(&S)", kCommandProperties));
     return specs;
 }

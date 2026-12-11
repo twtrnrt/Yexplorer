@@ -343,6 +343,7 @@ static const FILETIME& DateField(const shell::ShellEntry& e, bool recycleBin)
 //   层级（升序）：系统项 → 文件夹 → 文件；降序整体镜像反过来：文件 → 文件夹 → 系统项。
 //   也就是说「系统项优先」「文件夹优先」这两条分组规则也随升降序反转，
 //   降序结果就是升序结果的完整逆序。
+//   例外：回收站按删除时间（日期列）排时，文件和文件夹混合排，不做文件夹分组。
 //   column：0 名称 / 1 修改日期 / 2 类型 / 3 大小
 //   ascending：true 从小到大
 static bool CompareEntries(const shell::ShellEntry& left,
@@ -358,7 +359,10 @@ static bool CompareEntries(const shell::ShellEntry& left,
     }
 
     // 文件夹优先：升序文件夹在前；降序反过来，文件在前。
-    if (left.isFolder != right.isFolder)
+    // 例外：回收站按删除时间（日期列 column==1）排时，文件和文件夹混合排，不分组；
+    // 回收站按名称/类型/大小排，以及普通目录，仍按文件夹在前、文件在后分组。
+    const bool groupFolderFirst = !recycleBin || column != 1;
+    if (groupFolderFirst && left.isFolder != right.isFolder)
     {
         return ascending ? left.isFolder : !left.isFolder;
     }
@@ -3805,8 +3809,17 @@ void MainWindow::TrimTabCache()
         }
     }
 
+    // 回收站标签的快照优先保留：它是"切回标签不白屏"的唯一兜底，
+    // 一旦被裁掉，切回去就只能干等一次 2~3 秒的全量枚举（3600+ 条目）。
+    // 所以排序时把回收站排到最前，下面的裁剪规则也不动它。
     std::sort(cached.begin(), cached.end(), [this](size_t left, size_t right)
     {
+        const bool leftBin  = ::_wcsicmp(m_tabs[left].path.c_str(), kRecycleBinPath) == 0;
+        const bool rightBin = ::_wcsicmp(m_tabs[right].path.c_str(), kRecycleBinPath) == 0;
+        if (leftBin != rightBin)
+        {
+            return leftBin;
+        }
         return m_tabs[left].lastUsed > m_tabs[right].lastUsed;
     });
 
@@ -3820,8 +3833,10 @@ void MainWindow::TrimTabCache()
     {
         TabState& tab = m_tabs[cached[rank]];
         const size_t entries = tab.cachedResult->entries.size();
+        const bool   isBin   = ::_wcsicmp(tab.path.c_str(), kRecycleBinPath) == 0;
 
-        if (rank >= maxCachedTabs || totalEntries + entries > kMaxCachedEntries)
+        // 回收站快照不参与裁剪（宁可多占几 MB，也不要切回去白屏）
+        if (!isBin && (rank >= maxCachedTabs || totalEntries + entries > kMaxCachedEntries))
         {
             tab.cachedResult.reset();
             tab.dirLastWrite = {};
@@ -3873,9 +3888,13 @@ void MainWindow::InvalidateOtherTabCaches(const std::wstring& dirPath)
     }
 }
 
-// 清掉回收站标签的旧条目缓存（见头文件注释）。回收站是虚拟目录，读不到目录
-// 时间戳，TabCacheStillFresh 拿不到戳就保守保留旧快照；别处删文件进回收站后，
-// 留着这份旧快照，切回标签就看不到新项，非得 F5。这里主动撕掉，切过去重枚举。
+// 回收站标签旧条目缓存的处置（见头文件注释）。
+//
+// 早期做法是这里直接把快照撕掉，切回去重新枚举——结果就是切回回收站先白屏两三秒
+// （3600+ 条目一次枚举 2~3 秒），用户感知为"先空白"。
+// 现在改成**保留快照**：切回标签时先把它贴上兜底（不白屏），StartEnumeration 对
+// 回收站永远会起后台枚举拉最新，回来走 MergeResult 局部校正，所以旧快照不会长期
+// 停在屏幕上。只有 dirLastWrite 清空表示"这份快照不可信"。
 void MainWindow::InvalidateRecycleBinTabCache()
 {
     for (size_t i = 0; i < m_tabs.size(); ++i)
@@ -3888,7 +3907,7 @@ void MainWindow::InvalidateRecycleBinTabCache()
 
         if (::_wcsicmp(tab.path.c_str(), kRecycleBinPath) == 0)
         {
-            tab.cachedResult.reset();
+            // 快照留着当兜底，只把时间戳标记作废（回收站本来就取不到目录时间戳）
             tab.dirLastWrite = {};
         }
     }
@@ -4893,6 +4912,15 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // 切标签时如果这个目录有缓存，直接复用，不再起枚举线程。
     const bool cachedMatch = m_pendingCachedResult != nullptr &&
         _wcsicmp(m_pendingCachedResult->path.c_str(), path.c_str()) == 0;
+
+    // 回收站诊断：切进来时到底有没有可用的旧快照（没有就只能先白屏等枚举）
+    if (isRecycleBinTarget)
+    {
+        Logger::Info(L"回收站切换：快照=" +
+                     (cachedMatch
+                          ? (std::to_wstring(m_pendingCachedResult->entries.size()) + L" 条")
+                          : std::wstring(L"无")));
+    }
 
     if (cachedMatch && !isRecycleBinTarget)
     {
@@ -6121,59 +6149,7 @@ void MainWindow::DoDelete(bool permanent)
         // 回收站：整批 PIDL 交 IFileOperation 一次删除；确认框已在上面 UI 线程弹过
         if (inRecycleBin)
         {
-            std::vector<std::wstring> removed;
-            const HRESULT r = shellops::DeleteItemsByPidls(pidls, owner, &removed);
-
-            // ------------------------------------------------------------------
-            // 逐项折算"到底删掉没有"
-            //
-            // PerformOperations 返回 S_OK 只说明这批操作提交完没报错，回收站命名
-            // 空间里实测出现过整批无动作仍返回 S_OK 的情况。删除通道已经在里面
-            // 核对过存在性，这里按核对结果逐项填：核对到真没了才算完成。
-            // 收尾逻辑只对"完成"的项摘行，没删掉的留在列表里可以重试，
-            // 不会出现"界面上消失了、下次刷新又回来"。
-            // ------------------------------------------------------------------
-            auto lowerCopy = [](std::wstring text) -> std::wstring
-            {
-                // 和收尾里的 normKey 同一口径：去 \\?\ 长路径前缀、去尾部斜杠、转小写，
-                // 保证"删除通道核对出的路径"和"列表里的源路径"能对上
-                if (text.compare(0, 4, L"\\\\?\\") == 0)
-                {
-                    text = text.substr(4);
-                    if (text.compare(0, 4, L"UNC\\") == 0)
-                    {
-                        text = L"\\\\" + text.substr(4);
-                    }
-                }
-                while (!text.empty() && (text.back() == L'\\' || text.back() == L'/'))
-                {
-                    text.pop_back();
-                }
-                for (auto& ch : text)
-                {
-                    ch = static_cast<wchar_t>(::towlower(ch));
-                }
-                return text;
-            };
-            std::unordered_set<std::wstring> goneKeys;
-            goneKeys.reserve(removed.size());
-            for (const auto& path : removed)
-            {
-                goneKeys.insert(lowerCopy(path));
-            }
-
-            job->opResult.hr = r;
-            job->opResult.items.clear();
-            job->opResult.items.reserve(job->sourcePaths.size());
-            for (const auto& source : job->sourcePaths)
-            {
-                shellops::ItemOpResult item;
-                item.path     = source;
-                item.finished = goneKeys.count(lowerCopy(source)) != 0;
-                item.hr       = item.finished ? S_OK : E_FAIL;
-                job->opResult.items.push_back(std::move(item));
-            }
-            return r;
+            return shellops::DeleteItemsByPidls(pidls, owner);
         }
 
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框
@@ -6577,7 +6553,8 @@ static HRESULT RestoreDeletedFromRecycleBin(const std::vector<std::wstring>& ori
     if (SUCCEEDED(hr) && operation != nullptr)
     {
         operation->SetOwnerWindow(owner);
-        operation->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI);
+        // 撞名时交给原生冲突框（替换 / 跳过 / 比较后保留两者），不自动确认、不隐藏错误 UI
+        operation->SetOperationFlags(FOF_ALLOWUNDO);
 
         LPITEMIDLIST child = nullptr;
         while (idList->Next(1, &child, nullptr) == S_OK)
@@ -7358,11 +7335,60 @@ static bool ShowMultiPropertiesForPaths(const std::vector<std::wstring>& paths)
     return SUCCEEDED(hr);
 }
 
+// ---------------------------------------------------------------------------
+// 按一组绝对 PIDL 字节弹系统「多项目属性」窗口（回收站等虚拟命名空间专用）
+//
+// 回收站项没有可解析的磁盘路径，没法走 SHParseDisplayName；这里直接复用拖拽 / 剪贴板
+// 那套「PIDL 字节 → 带 Shell IDList Array 的 IDataObject」封装，再交给
+// SHMultiFileProperties 弹出合并属性窗。造不出对象就返回 false，交给调用方兜底。
+// ---------------------------------------------------------------------------
+static bool ShowMultiPropertiesForPidls(
+    const std::vector<std::vector<unsigned char>>& pidlBytes)
+{
+    if (pidlBytes.size() < 2)
+    {
+        return false;
+    }
+
+    IDataObject* dataObject = nullptr;
+    if (!shell::CreateShellDataObjectFromPidlBytes(pidlBytes, &dataObject) ||
+        dataObject == nullptr)
+    {
+        return false;
+    }
+
+    ::SHMultiFileProperties(dataObject, 0);   // 模态，用户关掉才返回
+    dataObject->Release();
+    return true;
+}
+
 void MainWindow::ShowPropertiesForSelection()
 {
     const std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
 
-    // ---- 多选：弹系统的「多个项目属性」窗口（和资源管理器一样）----
+    // 回收站：项是虚拟命名空间，拿不到磁盘路径，按枚举时存下的绝对 PIDL 定位。
+    // 单选直调原生属性窗；多选按 PIDL 组壳对象弹系统「多项目属性」；空白区属性给回收站根。
+    if (IsRecycleBinPath())
+    {
+        const std::vector<std::vector<unsigned char>> pidls =
+            m_fileListView.GetSelectedPidlBytes();
+
+        if (pidls.size() == 1)
+        {
+            ShowPropertiesByPidl(pidls.front());
+            return;
+        }
+        if (pidls.size() >= 2)
+        {
+            ShowMultiPropertiesForPidls(pidls);
+            return;
+        }
+
+        ShowPropertiesForPath(m_history.Current());
+        return;
+    }
+
+    // ---- 普通目录：多选弹系统的「多个项目属性」窗口（和资源管理器一样）----
     if (selected.size() >= 2 && ShowMultiPropertiesForPaths(selected))
     {
         return;

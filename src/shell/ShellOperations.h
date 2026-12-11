@@ -113,20 +113,15 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
 // ----------------------------------------------------------------------------
 // 按「绝对 PIDL」批量永久删除（回收站多选删除专用）
 //
-// 逐项取回收站文件夹自己的「删除」动词执行（IContextMenu::InvokeCommand）。
-// 为什么不整批交 IFileOperation::DeleteItems：回收站项是虚拟项，copy engine 会先把项
-// 映射回「删除前的原路径」，而那个路径早没了，于是整批什么都不做却仍返回 S_OK（实测）。
-// 多项塞进同一个菜单对象也不删，只有单项菜单里的 delete 才走回收站自己的处理器。
-// 不带 FOF_ALLOWUNDO 语义：不进回收站、不可撤销，调用方不要压撤销栈。
+// 把整批 PIDL 造一个 IShellItemArray，交 IFileOperation::DeleteItems
+// 一次提交，整批只出一个进度。回收站命名空间项不挂原生确认框，删除前的批量确认
+// 由调用方（MainWnd.DoDelete）统一弹。
+// 不带 FOF_ALLOWUNDO：不进回收站、不可撤销，调用方不要压撤销栈。
 //
 // pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
-// removedPaths：可选出参，回传「删除后核对确实已经不在」的项路径（$R 路径）。
-//   任何一个删除通道返回 S_OK 都不等于每一项真的删掉了，所以删完必须逐项核对
-//   存在性：只有核对到已经不在的才回传，界面只摘这些行，剩下的留在列表里可重试。
 // ----------------------------------------------------------------------------
 HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                           HWND owner,
-                           std::vector<std::wstring>* removedPaths = nullptr);
+                           HWND owner);
 
 // ----------------------------------------------------------------------------
 // 还原结果的分类计数（回收站「还原」用）
