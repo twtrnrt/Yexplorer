@@ -4913,15 +4913,6 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     const bool cachedMatch = m_pendingCachedResult != nullptr &&
         _wcsicmp(m_pendingCachedResult->path.c_str(), path.c_str()) == 0;
 
-    // 回收站诊断：切进来时到底有没有可用的旧快照（没有就只能先白屏等枚举）
-    if (isRecycleBinTarget)
-    {
-        Logger::Info(L"回收站切换：快照=" +
-                     (cachedMatch
-                          ? (std::to_wstring(m_pendingCachedResult->entries.size()) + L" 条")
-                          : std::wstring(L"无")));
-    }
-
     if (cachedMatch && !isRecycleBinTarget)
     {
         // 普通目录：新鲜快照直接复用，不起枚举线程（原口径）。
