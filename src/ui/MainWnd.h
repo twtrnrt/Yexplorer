@@ -33,6 +33,7 @@
 #include <map>
 #include <condition_variable>
 #include <deque>
+#include <chrono>
 
 #include "core/AsyncTask.h"
 #include "core/FolderWatcher.h"
@@ -595,6 +596,9 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void OnColumnClick(int column);
     bool IsSortDisabledHere() const;      // 此电脑分组视图：排序整体禁用
     bool IsRecycleBinPath() const;        // 当前路径是不是回收站（删除时间/删除日期文案专用判定）
+    // 槽里结果是否已就绪且属于当前正在浏览的路径：枚举进行中（旧结果还占着槽）返回 false，
+    // 排序 / 重排等交互据此直接忽略，避免拿上个目录的旧条目刷表。
+    bool ResultReadyForInteraction();
     void SortByColumn(int column);        // 按指定列排序：同列切方向，异列从升序开始
     void SetSortAscending(bool ascending); // 在当前列上设定升/降序
     void ApplySortState();       // 按当前列/方向重排并刷新表头箭头、整表
@@ -947,6 +951,11 @@ private:
     // 跟着保留的旧窗口一起退回旧目录，不出现"正在读取…"空挂。
     std::shared_ptr<shell::EnumerateResult>      m_pendingOldResult;
     bool                                         m_pendingOldReady = false;
+
+    // 本程序自己动作（删除 / 还原 / 清空回收站）完成时刻：紧随其后到达的系统
+    // Shell 通知在抑制窗内不再触发全量重扫，避免摘行 / 主动刷新后又重复扫一遍。
+    std::chrono::steady_clock::time_point       m_lastSelfActionDone{};
+    bool                                         m_hasSelfActionStamp = false;
 
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;

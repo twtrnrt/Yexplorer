@@ -50,6 +50,14 @@ bool IsDriveLetterPath(const std::wstring& path)
     return path.size() >= 2 && ::iswalpha(path[0]) && path[1] == L':';
 }
 
+// 路径键归一化：转小写副本，用于和旧快照映射比对（比对口径与列表里大小写不敏感一致）
+std::wstring LowerPathKey(const std::wstring& path)
+{
+    std::wstring key = path;
+    for (auto& ch : key) ch = static_cast<wchar_t>(::towlower(ch));
+    return key;
+}
+
 // ----------------------------------------------------------------------------
 // 判断某个路径是不是"物理桌面目录"（C:\Users\xxx\Desktop）
 //
@@ -340,6 +348,51 @@ static bool IsRecycleBinPath(const std::wstring& path)
 }
 
 // ----------------------------------------------------------------------------
+// FillExtraInfo 内部各子步骤耗时（毫秒），用于定位回收站 / 大目录逐项取数慢在哪一次
+// COM 往返；任一段取不到属性也照样记耗时，方便对比各段占比。
+// ----------------------------------------------------------------------------
+struct ExtraTiming
+{
+    double create   = 0;  // SHCreateItemWithParent 建 IShellItem2
+    double path     = 0;  // 取文件系统路径 / 兜底解析名
+    double modified = 0;  // 取修改时间 PKEY_DateModified
+    double deleted  = 0;  // 取删除时间 PKEY_Recycle_DateDeleted（仅回收站）
+    double size     = 0;  // 取大小 PKEY_Size
+};
+
+// ----------------------------------------------------------------------------
+// 只取条目路径作为对比键：建 IShellItem2 后取文件系统路径，取不到再退解析名。
+// 供回收站增量刷新时和旧快照比对；不查大小 / 时间，失败或取不到返回 false。
+// ----------------------------------------------------------------------------
+bool ExtractEntryPath(IShellFolder* folder, LPCITEMIDLIST childPidl, std::wstring& outPath)
+{
+    wil::com_ptr<IShellItem2> item2;
+    if (FAILED(::SHCreateItemWithParent(nullptr, folder, childPidl, IID_PPV_ARGS(item2.put()))))
+    {
+        return false;
+    }
+
+    LPWSTR fsPath = nullptr;
+    if (SUCCEEDED(item2->GetDisplayName(SIGDN_FILESYSPATH, &fsPath)) && fsPath != nullptr)
+    {
+        outPath = fsPath;
+        ::CoTaskMemFree(fsPath);
+        return true;
+    }
+
+    LPWSTR parsingName = nullptr;
+    if (SUCCEEDED(item2->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &parsingName)) &&
+        parsingName != nullptr)
+    {
+        outPath = parsingName;
+        ::CoTaskMemFree(parsingName);
+        return true;
+    }
+
+    return false;
+}
+
+// ----------------------------------------------------------------------------
 // 用 IShellItem2 补齐额外信息：绝对路径、大小、修改时间
 // 说明：这些属性不是所有项都有（虚拟项就没有文件系统路径），取不到就留空。
 //
@@ -347,10 +400,19 @@ static bool IsRecycleBinPath(const std::wstring& path)
 // 避免每项多一次「属性不存在」的 COM 往返。
 // ----------------------------------------------------------------------------
 void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl,
-                   shell::ShellEntry& entry, bool readDeleted)
+                   shell::ShellEntry& entry, bool readDeleted,
+                   ExtraTiming* timing = nullptr)
 {
     wil::com_ptr<IShellItem2> item2;
+
+    // 分段计时起点：建 IShellItem2 之前
+    const auto tCreateStart = std::chrono::steady_clock::now();
     HRESULT hr = ::SHCreateItemWithParent(nullptr, folder, childPidl, IID_PPV_ARGS(item2.put()));
+    const auto tCreateDone = std::chrono::steady_clock::now();
+    if (timing)
+    {
+        timing->create += std::chrono::duration<double, std::milli>(tCreateDone - tCreateStart).count();
+    }
     if (FAILED(hr))
     {
         // 虚拟项可能建不出 IShellItem2，属于正常情况，不记错误日志
@@ -358,6 +420,7 @@ void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl,
     }
 
     // 绝对路径（仅文件系统项有）
+    const auto tPathStart = std::chrono::steady_clock::now();
     LPWSTR fileSystemPath = nullptr;
     if (SUCCEEDED(item2->GetDisplayName(SIGDN_FILESYSPATH, &fileSystemPath)) && fileSystemPath != nullptr)
     {
@@ -376,21 +439,43 @@ void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl,
             ::CoTaskMemFree(parsingName);
         }
     }
-
-    // 修改时间
-    FILETIME modified = {};
-    if (SUCCEEDED(item2->GetFileTime(PKEY_DateModified, &modified)))
+    const auto tPathDone = std::chrono::steady_clock::now();
+    if (timing)
     {
-        entry.modified = modified;
+        timing->path += std::chrono::duration<double, std::milli>(tPathDone - tPathStart).count();
+    }
+
+    // 修改时间：普通目录读取；回收站不读。
+    // 回收站日期列只显示删除时间（deleted），修改时间取自被删的 $R 真实文件、
+    // 要落到文件系统读，是逐项取数里最贵的一段，而列表根本用不到，故跳过，省一次 COM 往返。
+    if (!readDeleted)
+    {
+        const auto tModifiedStart = std::chrono::steady_clock::now();
+        FILETIME modified = {};
+        if (SUCCEEDED(item2->GetFileTime(PKEY_DateModified, &modified)))
+        {
+            entry.modified = modified;
+        }
+        const auto tModifiedDone = std::chrono::steady_clock::now();
+        if (timing)
+        {
+            timing->modified += std::chrono::duration<double, std::milli>(tModifiedDone - tModifiedStart).count();
+        }
     }
 
     // 删除时间：仅回收站读取。普通文件这个属性不存在，不查就省掉一次 COM 往返。
     if (readDeleted)
     {
+        const auto tDeletedStart = std::chrono::steady_clock::now();
         FILETIME deleted = {};
         if (SUCCEEDED(item2->GetFileTime(PKEY_Recycle_DateDeleted, &deleted)))
         {
             entry.deleted = deleted;
+        }
+        const auto tDeletedDone = std::chrono::steady_clock::now();
+        if (timing)
+        {
+            timing->deleted += std::chrono::duration<double, std::milli>(tDeletedDone - tDeletedStart).count();
         }
     }
 
@@ -399,12 +484,18 @@ void FillExtraInfo(IShellFolder* folder, LPCITEMIDLIST childPidl,
     // 这里不再先用 isFolder 过滤：调用时 isFolder 还是「Shell 认得容器吗」的
     // 中间值（zip 这类压缩包当时算容器），而它们恰恰是需要显示真实大小的。
     // 文件夹取 PKEY_Size 一般拿不到（返回失败，size 保持 0），不影响列表显示。
+    const auto tSizeStart = std::chrono::steady_clock::now();
     {
         UINT64 size = 0;
         if (SUCCEEDED(item2->GetUInt64(PKEY_Size, &size)))
         {
             entry.size = size;
         }
+    }
+    const auto tSizeDone = std::chrono::steady_clock::now();
+    if (timing)
+    {
+        timing->size += std::chrono::duration<double, std::milli>(tSizeDone - tSizeStart).count();
     }
 }
 
@@ -701,7 +792,8 @@ static bool TryEnumeratePlainDirectory(const std::wstring& path,
 }
 
 EnumerateResult EnumerateFolder(const std::wstring& path,
-                                const core::CancellationToken* token)
+                                const core::CancellationToken* token,
+                                const RecycledEntryMap* oldEntries)
 {
     EnumerateResult result;
     result.path = path;
@@ -881,6 +973,9 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
         // 逐项各步骤累计耗时（毫秒）与最慢项，用于首屏卡顿定位
         double msIsFolder = 0, msName = 0, msExtra = 0, msDrive = 0;
         double msNext = 0, msAttr = 0, msRealAttr = 0, msHidden = 0, msSystemItem = 0;
+        // FillExtraInfo 内部各子步骤累计耗时（建对象 / 路径 / 修改时间 / 删除时间 / 大小）
+        double msExtraCreate = 0, msExtraPath = 0, msExtraModified = 0,
+               msExtraDeleted = 0, msExtraSize = 0;
         double msSlowest = 0;
         std::wstring slowestName;
 
@@ -914,6 +1009,46 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 ::CoTaskMemFree(childPidl);
                 childPidl = nullptr;
                 break;
+            }
+
+            // ----------------------------------------------------------
+            // 回收站增量刷新：先取路径和旧快照比对，命中就整项沿用旧条目，
+            // 跳过后面的文件夹判定 / 取名 / 属性查询；没命中再走下面完整取数。
+            // 旧快照由调用方按值拷进线程、只读，指针在整个枚举期间有效。
+            // ----------------------------------------------------------
+            const shell::ShellEntry* recycled = nullptr;
+            if (oldEntries != nullptr)
+            {
+                std::wstring probePath;
+                if (ExtractEntryPath(folder.get(), childPidl, probePath) && !probePath.empty())
+                {
+                    const auto hit = oldEntries->find(LowerPathKey(probePath));
+                    if (hit != oldEntries->end())
+                    {
+                        recycled = &hit->second;
+                    }
+                }
+            }
+
+            if (recycled != nullptr)
+            {
+                // 整项沿用旧条目：名字、类型、大小、删除时间、pidl、角标等都沿用；
+                // 旧条目已经过过滤和分组，这里不再重复隐藏过滤 / 磁盘属性校正。
+                shell::ShellEntry reused = *recycled;
+                if (reused.isFolder)
+                {
+                    ++result.folderCount;
+                }
+                else
+                {
+                    ++result.fileCount;
+                }
+                result.entries.push_back(std::move(reused));
+
+                ::CoTaskMemFree(childPidl);
+                childPidl = nullptr;
+                fetched   = 0;
+                continue;
             }
 
             // ----------------------------------------------------------
@@ -977,9 +1112,16 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 std::chrono::steady_clock::now() - tStep1).count();
 
             auto tStep2 = std::chrono::steady_clock::now();
-            FillExtraInfo(folder.get(), childPidl, entry, IsRecycleBinPath(path));
+            ExtraTiming extraTiming;
+            FillExtraInfo(folder.get(), childPidl, entry, IsRecycleBinPath(path), &extraTiming);
             msExtra += std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tStep2).count();
+            // 把 FillExtraInfo 内部各子步骤分段累计，供日志定位最慢的一次属性往返
+            msExtraCreate   += extraTiming.create;
+            msExtraPath     += extraTiming.path;
+            msExtraModified += extraTiming.modified;
+            msExtraDeleted  += extraTiming.deleted;
+            msExtraSize     += extraTiming.size;
 
             // ----------------------------------------------------------
             // 校正「显示语义」：Shell 说是容器，但磁盘上其实是文件
@@ -1216,6 +1358,11 @@ EnumerateResult EnumerateFolder(const std::wstring& path,
                 L" IsFolder=" + std::to_wstring(msIsFolder) +
                 L" 名字=" + std::to_wstring(msName) +
                 L" 额外信息=" + std::to_wstring(msExtra) +
+                L"（建对象=" + std::to_wstring(msExtraCreate) +
+                L" 路径=" + std::to_wstring(msExtraPath) +
+                L" 修改时间=" + std::to_wstring(msExtraModified) +
+                L" 删除时间=" + std::to_wstring(msExtraDeleted) +
+                L" 大小=" + std::to_wstring(msExtraSize) + L"）" +
                 L" 磁盘属性校正=" + std::to_wstring(msRealAttr) +
                 L" 补查属性=" + std::to_wstring(msHidden) +
                 L" 系统项判定=" + std::to_wstring(msSystemItem) +

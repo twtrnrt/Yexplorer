@@ -90,6 +90,10 @@ static const UINT WM_APP_PASTE_PLAN = WM_APP + 6;
 static const UINT_PTR kFolderChangeTimerId  = 1;
 static const UINT     kFolderChangeDelayMs  = 250;
 
+// 本程序自己删除 / 还原 / 清空回收站完成后，紧随到达的系统 Shell 通知在这段
+// 时间内抑制掉，不再触发全量重扫（摘行 / 主动刷新已经把表对齐了）。
+static const int      kSelfActionSuppressMs = 500;
+
 // 启动后空闲预热扩展名图标的定时器（只跑一次，见 WarmUpExtensionIcons）
 static const UINT_PTR kIconWarmTimerId      = 2;
 static const UINT     kIconWarmDelayMs      = 1200;
@@ -1797,8 +1801,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                          static_cast<int>(lParam));
         return 0;
 
-    // 回收站还原 / 清空后台动作完成：刷新当前列表（不记撤销）
+    // 回收站还原 / 清空后台动作完成：刷新当前列表（不记撤销）；记下完成时刻，
+    // 紧随到达的系统通知在抑制窗内不再重复重扫。
     case WM_APP_BIN_ACTION_DONE:
+        m_lastSelfActionDone = std::chrono::steady_clock::now();
+        m_hasSelfActionStamp  = true;
         RefreshCurrentFolder();
         return 0;
 
@@ -1940,6 +1947,22 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             {
                 Logger::Info(L"目录有变化，但正在改名，跳过本次自动刷新");
                 return 0;
+            }
+
+            // 本程序自己刚在回收站做完删除 / 还原 / 清空：紧随的系统通知在抑制窗内，
+            // 摘行 / 主动刷新已经把表对齐，不再重复全量重扫。普通目录不记戳，不受影响。
+            if (m_hasSelfActionStamp && IsRecycleBinPath())
+            {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - m_lastSelfActionDone).count();
+                if (elapsed < kSelfActionSuppressMs)
+                {
+                    Logger::Info(L"回收站自通知 " + std::to_wstring(elapsed) +
+                                 L"ms 内，抑制本次重复刷新（窗 " +
+                                 std::to_wstring(kSelfActionSuppressMs) + L"ms）");
+                    return 0;
+                }
+                m_hasSelfActionStamp = false;
             }
 
             Logger::Info(L"检测到当前目录有变化，自动刷新（走差异更新，不整表重绘）");
@@ -2304,6 +2327,15 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
     if (overallOk && job->kind == FileOperationKind::Delete)
     {
         const auto tRm0 = std::chrono::steady_clock::now();
+
+        // 回收站永久删除：记下本程序动作完成时刻，紧随的系统通知在抑制窗内不重复重扫。
+        // 普通目录删除不记戳，仍靠通知重扫兜底摘行偏差。
+        if (IsRecycleBinPath())
+        {
+            m_lastSelfActionDone = std::chrono::steady_clock::now();
+            m_hasSelfActionStamp  = true;
+        }
+
         size_t removed = 0;
         for (const auto& path : job->sourcePaths)
         {
@@ -4763,9 +4795,16 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // 半成品的过滤 / 冻结口径后续阶段再处理。
     m_enumToken.Reset();
 
+    // 清槽前先抓一份旧结果：回收站增量刷新时拿它做命中沿用的只读快照，
+    // 必须在下面清 m_result 之前拷出 shared_ptr，否则同目录刷新槽位已空。
+    std::shared_ptr<shell::EnumerateResult> oldResult;
+    bool                                     oldReady = false;
+
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
         m_enumPath    = path;
+        oldResult     = m_result;
+        oldReady      = m_resultReady;
 
         // 主动跳转在成功前不动旧结果槽：先把上一次成功的结果备份起来，万一
         // 枚举失败就回填，状态栏 / 导航状态跟着保留的旧窗口退回旧目录。
@@ -4780,6 +4819,27 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
             m_result      = nullptr;
             m_resultReady = false;
         }
+    }
+
+    // 仅回收站构造旧条目快照映射（键为小写 fullPath）：枚举命中已存在的条目就
+    // 整项沿用旧属性，跳过大小 / 删除时间等重复 COM 查询。普通目录不传，走原逻辑。
+    std::shared_ptr<const shell::RecycledEntryMap> oldEntries;
+    const bool isRecycleBinTarget = ::_wcsicmp(path.c_str(), kRecycleBinPath) == 0;
+    if (isRecycleBinTarget && oldReady && oldResult != nullptr)
+    {
+        auto map = std::make_shared<shell::RecycledEntryMap>();
+        for (const auto& entry : oldResult->entries)
+        {
+            // 分组标题行 / 占位格不是真条目，不进映射
+            if (entry.isGroupHeader || entry.isSpacer || entry.fullPath.empty())
+            {
+                continue;
+            }
+            std::wstring key = entry.fullPath;
+            for (auto& ch : key) ch = static_cast<wchar_t>(::towlower(ch));
+            map->emplace(std::move(key), entry);
+        }
+        oldEntries = std::move(map);
     }
 
     // 本次枚举的落地口径：主动跳转成功后才入历史栈；非编辑来源（刷新 / 切标签 /
@@ -4845,11 +4905,11 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 
     HWND hwnd = m_hWnd;
 
-    m_enumThread = std::thread([this, path, hwnd, enumBatch]()
+    m_enumThread = std::thread([this, path, hwnd, enumBatch, oldEntries]()
     {
         auto startTime = std::chrono::steady_clock::now();
 
-        auto enumResult = shell::EnumerateFolder(path, &m_enumToken);
+        auto enumResult = shell::EnumerateFolder(path, &m_enumToken, oldEntries.get());
 
         const auto enumEndTime = std::chrono::steady_clock::now();
         const long long enumMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -8183,6 +8243,13 @@ void MainWindow::SortEntries()
         return;
     }
 
+    // 枚举进行中、槽里仍是上个目录的旧结果时，不重排：避免旧条目被排完刷上屏。
+    // 改名等局部更新场景下结果必然归属当前目录，不会被这里误拦。
+    if (!ResultReadyForInteraction())
+    {
+        return;
+    }
+
     const bool tiles = (CurrentGroupingViewMode() == FileListView::ViewMode::Tiles);
     const int perRow = tiles ? m_fileListView.TilesPerRow() : 1;
     SortAndGroupEntries(result->entries, perRow);
@@ -8551,6 +8618,12 @@ void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perR
 
 void MainWindow::SetGroupByMode(core::GroupBy mode)
 {
+    // 枚举进行中：忽略分组切换，不记分组、不落盘、不拿旧结果刷表，等新结果落地再按当前分组恢复。
+    if (!ResultReadyForInteraction())
+    {
+        return;
+    }
+
     if (m_groupBy == mode)
     {
         return;
@@ -8574,6 +8647,19 @@ bool MainWindow::IsSortDisabledHere() const
     return _wcsicmp(m_history.Current().c_str(), shell::kThisPcPath) == 0;
 }
 
+// 槽里结果是否已就绪、且属于当前正在浏览的路径。
+// 主动跳转期间旧结果仍占着槽（留给失败回填），此时 m_result->path 是上个目录、
+// m_enumPath 已是新路径，二者不一致；枚举没把当前结果填进来之前，排序/重排直接忽略。
+bool MainWindow::ResultReadyForInteraction()
+{
+    std::lock_guard<std::mutex> lock(m_resultMutex);
+    if (!m_resultReady || m_result == nullptr)
+    {
+        return false;
+    }
+    return _wcsicmp(m_result->path.c_str(), m_enumPath.c_str()) == 0;
+}
+
 void MainWindow::SortByColumn(int column)
 {
     // 「此电脑」是分组显示的（上面有一行「设备和驱动器」标题）。
@@ -8582,6 +8668,14 @@ void MainWindow::SortByColumn(int column)
     if (IsSortDisabledHere())
     {
         Logger::Info(L"「此电脑」是分组视图，忽略按列排序");
+        return;
+    }
+
+    // 当前目录结果还没枚举回来：槽里可能仍是上个目录的旧结果。直接忽略这次排序，
+    // 不记排序列 / 方向、不重排刷表，避免旧内容被排序后刷出来。
+    if (!ResultReadyForInteraction())
+    {
+        Logger::Info(L"枚举进行中，忽略列头排序");
         return;
     }
 
@@ -8608,6 +8702,12 @@ void MainWindow::SetSortAscending(bool ascending)
         return;
     }
 
+    // 枚举进行中：同 SortByColumn，忽略方向切换，不记状态、不刷表。
+    if (!ResultReadyForInteraction())
+    {
+        return;
+    }
+
     // 方向没变就不重排，避免点一下同方向菜单白刷一遍
     if (m_sortAscending == ascending)
     {
@@ -8622,6 +8722,13 @@ void MainWindow::SetSortAscending(bool ascending)
 // 按当前 m_sortColumn / m_sortAscending 重排数据，刷新表头箭头和整表，记日志
 void MainWindow::ApplySortState()
 {
+    // 兜底：当前结果不属于本路径（枚举进行中，槽里还是旧结果）时，不重排、不刷表，
+    // 防分组切换等入口把上个目录的旧条目刷出来。排序入口在更上层已先忽略。
+    if (!ResultReadyForInteraction())
+    {
+        return;
+    }
+
     // 排序前先按完整路径记下选中项和顶部行。数据紧接着就要重排，
     // 等 SetResult 内部再按旧行号保存就会错配：高亮粘在原来的行上，不跟文件走。
     const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
@@ -8876,6 +8983,14 @@ FileListView::ViewMode MainWindow::DefaultViewModeForCurrentPath() const
 
 void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoice)
 {
+    // 枚举进行中、槽里结果还没归属当前路径时，用户主动切视图整体忽略：
+    // 不改视图内存态、不落盘、不切外观/布局，避免间隙把非详细视图记住、列头消失，
+    // 等新结果落地后再按显示默认表恢复。内部恢复调用（modeIsUserChoice=false）不拦。
+    if (modeIsUserChoice && !ResultReadyForInteraction())
+    {
+        return;
+    }
+
     m_viewMode = mode;
 
     // 当前位置是不是「此电脑」「控制面板」这类独立记忆的位置。
@@ -8911,7 +9026,9 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
     // 普通目录：按新视图重算分组。切到大/小图标等非分组视图时剔掉标题/占位，
     // 退化为纯条目；切回详细/列表/平铺时再重新聚合插标题。此电脑走上面的
     // RefreshThisPcGrouping，不在这一段重算。
-    if (IsGroupingApplicable())
+    // 枚举进行中槽里还是旧结果时，跳过这段重排刷表（外观视图模式已在上面切换），
+    // 避免旧目录条目被刷出来，也顺带兜住 m_result 为空时的解引用。
+    if (IsGroupingApplicable() && ResultReadyForInteraction())
     {
         // 重排前记下选中项和顶部行，SetResult 按行号恢复会错配，再按路径纠正一遍
         const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
@@ -10381,6 +10498,12 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
             std::lock_guard<std::mutex> lock(m_resultMutex);
             m_result      = m_pendingOldResult;
             m_resultReady = m_pendingOldReady;
+            // 归属判定拿 m_result->path 和 m_enumPath 比对：回填旧结果时枚举路径也要
+            // 一起退回旧目录，否则旧目录上的排序会被守卫误判成"结果不归属"而忽略。
+            if (m_pendingOldResult != nullptr)
+            {
+                m_enumPath = m_pendingOldResult->path;
+            }
         }
 
         if (m_pendingOldResult != nullptr)

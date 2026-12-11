@@ -2950,8 +2950,16 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
             }
             break;
 
-        case 1:   // 修改日期
-            m_cacheTime = format::FileTimeText(entry.modified);
+        case 1:   // 修改日期（回收站列名是「删除日期」，取删除时间）
+            // 回收站不读修改时间，日期列改取 deleted；普通目录仍取 modified。
+            if (IsRecycleBinListViewPath(CurrentPath()))
+            {
+                m_cacheTime = format::FileTimeText(entry.deleted);
+            }
+            else
+            {
+                m_cacheTime = format::FileTimeText(entry.modified);
+            }
             displayInfo->item.pszText = const_cast<wchar_t*>(m_cacheTime.c_str());
             break;
 

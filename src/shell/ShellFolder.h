@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <unordered_map>
 
 #include "../core/AsyncTask.h"
 
@@ -290,16 +291,22 @@ int KnownFolderOrder(const std::wstring& path);
 // 枚举指定路径下的所有条目
 //
 // 参数：
-//   path  —— 目录绝对路径，例如 L"C:\\"、L"C:\\Windows"
-//   token —— 取消令牌，可为 nullptr（表示不可取消）
+//   path       —— 目录绝对路径，例如 L"C:\\"、L"C:\\Windows"
+//   token      —— 取消令牌，可为 nullptr（表示不可取消）
+//   oldEntries —— 上一份结果的只读快照映射（键为小写 fullPath），可为 nullptr。
+//                 仅回收站增量刷新时传入：枚举到已存在的条目就整项沿用旧条目，
+//                 跳过大小 / 删除时间等重复 COM 查询；新条目仍走完整取数。
 //
 // 返回：EnumerateResult（含 hr 状态码）
 //
 // 线程说明：可在任意线程调用。函数内部会自行 CoInitializeEx 并 CoUninitialize，
 //           不依赖调用线程是否已初始化 COM。
 // ----------------------------------------------------------------------------
+using RecycledEntryMap = std::unordered_map<std::wstring, ShellEntry>;
+
 EnumerateResult EnumerateFolder(const std::wstring& path,
-                                const core::CancellationToken* token);
+                                const core::CancellationToken* token,
+                                const RecycledEntryMap* oldEntries = nullptr);
 
 // ----------------------------------------------------------------------------
 // 取「上一级」（就是资源管理器那个「向上」按钮走的那套逻辑）
