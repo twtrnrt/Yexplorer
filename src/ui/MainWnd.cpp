@@ -1804,11 +1804,23 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     // 回收站还原 / 清空后台动作完成：刷新当前列表（不记撤销）；记下完成时刻，
     // 紧随到达的系统通知在抑制窗内不再重复重扫。
+    //
+    // lParam：还原时带一份分类计数（堆上分配，这里负责释放）；清空回收站传空。
     case WM_APP_BIN_ACTION_DONE:
+    {
+        std::unique_ptr<shellops::RestoreOutcome> outcome(
+            reinterpret_cast<shellops::RestoreOutcome*>(lParam));
+
         m_lastSelfActionDone = std::chrono::steady_clock::now();
         m_hasSelfActionStamp  = true;
         RefreshCurrentFolder();
+
+        if (outcome != nullptr)
+        {
+            ReportRestoreOutcome(*outcome);
+        }
         return 0;
+    }
 
     // --------------------------------------------------------------
     // 选中项变了（延迟到消息队尾再算）
@@ -4798,6 +4810,11 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     m_enumToken.Reset();
     m_snapshotAligning = false;
 
+    // 回收站这次要在重新枚举：置「读取中」标志，状态栏据此显示「正在读取…」。
+    // 打开回收站、按 F5、外部改动触发的自动刷新，走的都是这里，用户要求这些
+    // 场景都要有提示，不能只在换目录时才显示。普通路径不看这个标志。
+    m_enumInFlight = true;
+
     // 清槽前先抓一份旧结果：回收站增量刷新时拿它做命中沿用的只读快照，
     // 必须在下面清 m_result 之前拷出 shared_ptr，否则同目录刷新槽位已空。
     std::shared_ptr<shell::EnumerateResult> oldResult;
@@ -4806,6 +4823,9 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
         m_enumPath    = path;
+        // 目标是不是回收站，供状态栏判断「读取中提示」用。这里按目标路径判，
+        // 不按历史栈：首次打开回收站时历史还没压栈，按历史会判错。
+        m_enumPathIsRecycleBin = ::_wcsicmp(path.c_str(), kRecycleBinPath) == 0;
         oldResult     = m_result;
         oldReady      = m_resultReady;
 
@@ -4915,9 +4935,10 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
         ::SetWindowTextW(m_hWnd, m_lastTitle.c_str());
     }
 
-    // 状态栏同理：只有换目录时才切成「正在读取…」，
-    // 同一目录刷新期间保持原来的「14 个项目」不动
-    if (!isSameDir)
+    // 状态栏：换目录时切成「正在读取…」；同一目录刷新期间普通路径保持原来的
+    // 「14 个项目」不动。回收站例外——打开、F5、外部改动触发重扫都要让用户看到
+    // 「正在读取…」，所以回收站无论是不是同目录都刷一次状态栏。
+    if (!isSameDir || m_enumPathIsRecycleBin)
     {
         UpdateStatusBar();
     }
@@ -5855,8 +5876,16 @@ void MainWindow::RestoreSelection()
     }
 
     auto pidls = m_fileListView.GetSelectedPidlBytes();
+
+    // 诊断：还原入口把关键输入照出来，便于区分「没走到这里」「选中项没 pidl」
+    // 「pidl 为空被入口挡掉」三种情况（不改行为）。
+    Logger::Info(L"还原入口：当前路径=" + m_history.Current() +
+                 L"，选中 pidl 数=" + std::to_wstring(pidls.size()) +
+                 L"，列表项数=" + std::to_wstring(m_fileListView.ItemCount()));
+
     if (pidls.empty())
     {
+        Logger::Warn(L"还原入口：选中项没有可用 pidl，直接返回");
         return;
     }
 
@@ -5868,10 +5897,15 @@ void MainWindow::RestoreSelection()
         HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
         HRESULT hr = E_FAIL;
+
+        // 还原结果的分类计数：原文件夹重建、原盘不可用、没权限建目录……
+        // 这些要带回界面说清楚，不能一声不吭把项跳过（用户会以为功能坏了）。
+        auto outcome = std::make_unique<shellops::RestoreOutcome>();
+
         if (SUCCEEDED(initHr) || initHr == RPC_E_CHANGED_MODE)
         {
             // 批量还原：多个 MoveItem 攒进一个 FileOperation，整批只出一个进度框
-            hr = shellops::RestoreItemsByPidls(pidls, owner);
+            hr = shellops::RestoreItemsByPidls(pidls, owner, outcome.get());
             if (FAILED(hr))
             {
                 Logger::Warn(L"回收站还原失败：" + Logger::FormatHresult(hr));
@@ -5887,8 +5921,76 @@ void MainWindow::RestoreSelection()
             ::CoUninitialize();
         }
 
-        ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE, 0, 0);
+        // 结果指针交给界面（界面用完 delete）：lParam 为空表示「没有统计要报」，
+        // 清空回收站那条路走的就是空指针。
+        ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE,
+                       static_cast<WPARAM>(hr),
+                       reinterpret_cast<LPARAM>(outcome.release()));
     }).detach();
+}
+
+// ----------------------------------------------------------------------------
+// 还原结果反馈
+//
+// 口径：
+//   全成功、也没重建过目录 → 什么都不说（不打扰）
+//   全成功、但重建过目录   → 状态栏说一句，让用户知道硬盘上多了文件夹
+//   有跳过项               → 弹窗把各类原因列清楚，不能点了没反应
+// ----------------------------------------------------------------------------
+void MainWindow::ReportRestoreOutcome(const shellops::RestoreOutcome& outcome)
+{
+    const long long restored = outcome.restored + outcome.recreated;
+    const long long skipped  = outcome.noProperty + outcome.volumeGone +
+                               outcome.noPermission + outcome.otherFailed;
+
+    if (restored > 0 && skipped == 0)
+    {
+        if (outcome.recreated > 0)
+        {
+            ShowStatusHint(L"已还原 " + std::to_wstring(restored) + L" 项，其中 " +
+                           std::to_wstring(outcome.recreated) + L" 项重建了原文件夹");
+        }
+        return;
+    }
+
+    // 有跳过项（或者一项都没还原上）：弹窗说清原因
+    std::wstring body;
+
+    if (restored > 0)
+    {
+        body += L"已还原 " + std::to_wstring(restored) + L" 项";
+        if (outcome.recreated > 0)
+        {
+            body += L"（其中 " + std::to_wstring(outcome.recreated) + L" 项重建了原文件夹）";
+        }
+        body += L"。\r\n\r\n另有 " + std::to_wstring(skipped) + L" 项没能还原：\r\n";
+    }
+    else
+    {
+        body += L"没有项目被还原，" + std::to_wstring(skipped) + L" 项被跳过：\r\n";
+    }
+
+    if (outcome.volumeGone > 0)
+    {
+        body += L"　· 原文件所在的盘当前不可用（U 盘未插 / 网络盘断开）：" +
+                std::to_wstring(outcome.volumeGone) + L" 项\r\n";
+    }
+    if (outcome.noPermission > 0)
+    {
+        body += L"　· 原文件夹建不出来（权限不足等）：" +
+                std::to_wstring(outcome.noPermission) + L" 项\r\n";
+    }
+    if (outcome.noProperty > 0)
+    {
+        body += L"　· 读不到删除前的位置：" +
+                std::to_wstring(outcome.noProperty) + L" 项\r\n";
+    }
+    if (outcome.otherFailed > 0)
+    {
+        body += L"　· 其他原因：" + std::to_wstring(outcome.otherFailed) + L" 项\r\n";
+    }
+
+    ::MessageBoxW(m_hWnd, body.c_str(), L"还原结果", MB_OK | MB_ICONINFORMATION);
 }
 
 // 回收站「清空回收站」：系统自带确认框与进度；彻底删除、不可撤销
@@ -6019,7 +6121,59 @@ void MainWindow::DoDelete(bool permanent)
         // 回收站：整批 PIDL 交 IFileOperation 一次删除；确认框已在上面 UI 线程弹过
         if (inRecycleBin)
         {
-            return shellops::DeleteItemsByPidls(pidls, owner);
+            std::vector<std::wstring> removed;
+            const HRESULT r = shellops::DeleteItemsByPidls(pidls, owner, &removed);
+
+            // ------------------------------------------------------------------
+            // 逐项折算"到底删掉没有"
+            //
+            // PerformOperations 返回 S_OK 只说明这批操作提交完没报错，回收站命名
+            // 空间里实测出现过整批无动作仍返回 S_OK 的情况。删除通道已经在里面
+            // 核对过存在性，这里按核对结果逐项填：核对到真没了才算完成。
+            // 收尾逻辑只对"完成"的项摘行，没删掉的留在列表里可以重试，
+            // 不会出现"界面上消失了、下次刷新又回来"。
+            // ------------------------------------------------------------------
+            auto lowerCopy = [](std::wstring text) -> std::wstring
+            {
+                // 和收尾里的 normKey 同一口径：去 \\?\ 长路径前缀、去尾部斜杠、转小写，
+                // 保证"删除通道核对出的路径"和"列表里的源路径"能对上
+                if (text.compare(0, 4, L"\\\\?\\") == 0)
+                {
+                    text = text.substr(4);
+                    if (text.compare(0, 4, L"UNC\\") == 0)
+                    {
+                        text = L"\\\\" + text.substr(4);
+                    }
+                }
+                while (!text.empty() && (text.back() == L'\\' || text.back() == L'/'))
+                {
+                    text.pop_back();
+                }
+                for (auto& ch : text)
+                {
+                    ch = static_cast<wchar_t>(::towlower(ch));
+                }
+                return text;
+            };
+            std::unordered_set<std::wstring> goneKeys;
+            goneKeys.reserve(removed.size());
+            for (const auto& path : removed)
+            {
+                goneKeys.insert(lowerCopy(path));
+            }
+
+            job->opResult.hr = r;
+            job->opResult.items.clear();
+            job->opResult.items.reserve(job->sourcePaths.size());
+            for (const auto& source : job->sourcePaths)
+            {
+                shellops::ItemOpResult item;
+                item.path     = source;
+                item.finished = goneKeys.count(lowerCopy(source)) != 0;
+                item.hr       = item.finished ? S_OK : E_FAIL;
+                job->opResult.items.push_back(std::move(item));
+            }
+            return r;
         }
 
         // permanent = true：不进回收站，Shell 会弹"确实要永久删除"确认框
@@ -10482,14 +10636,24 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     std::shared_ptr<shell::EnumerateResult> result;
     double elapsedMs = 0.0;
 
+    // 到了这一批的结果：结束「回收站读取中」状态。批次号上面已经校验过，
+    // 迟到的旧批次不会走到这里，所以不会把新一次的读取标志误清掉。
+    m_enumInFlight = false;
+
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
-        if (!m_resultReady || m_result == nullptr)
+        if (m_resultReady && m_result != nullptr)
         {
-            return;
+            result    = m_result;
+            elapsedMs = m_elapsedMs;
         }
-        result    = m_result;
-        elapsedMs = m_elapsedMs;
+    }
+
+    // 结果槽没东西可贴（罕见）：先把「正在读取」退掉再走，别把提示卡在那儿。
+    if (result == nullptr)
+    {
+        UpdateStatusBar();
+        return;
     }
 
     // ------------------------------------------------------------
@@ -11419,9 +11583,14 @@ void MainWindow::UpdateStatusBar()
 
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
-        // 回收站兜底快照对齐中：列表虽是旧快照，状态栏仍显示「正在读取…」，让用户
-        // 看得出在更新；对齐结果落地后 m_snapshotAligning 清零，恢复显示项数。
-        if (m_resultReady && m_result != nullptr && !m_snapshotAligning)
+
+        // 回收站正在重新读取：打开回收站、按 F5、外部改动触发的自动重扫、
+        // 切回标签时的兜底对齐，这几种情况下状态栏一律显示「正在读取…」，
+        // 让用户看得出数据在更新。普通路径不受影响，同目录刷新仍显示项数。
+        const bool binReading =
+            m_enumPathIsRecycleBin && (m_enumInFlight || m_snapshotAligning);
+
+        if (!binReading && m_resultReady && m_result != nullptr)
         {
             // 分组标题行、占位格都不是真项目，计数时要去掉
             // （否则「此电脑」会显示成 11 项）

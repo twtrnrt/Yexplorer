@@ -297,6 +297,10 @@ private:
 
     // 回收站专用：把选中项还原回原位置（走 Shell restore 动词，不进撤销栈）；清空整个回收站
     void RestoreSelection();
+
+    // 还原结果反馈：全成功且没重建目录就安静；重建过目录走状态栏说一句；
+    // 有跳过项则弹窗逐个原因列清楚（否则用户看到"点了没反应"）。
+    void ReportRestoreOutcome(const shellops::RestoreOutcome& outcome);
     void EmptyRecycleBin();
 
     // 按路径从当前枚举结果里取绝对 PIDL（压缩包内部删除等操作用）
@@ -960,6 +964,12 @@ private:
     // 切回回收站标签时，先把离开时的旧快照贴上兜底（不白屏），后台仍拉最新对齐：
     // 这段时间列表是旧快照，但状态栏要显示「正在读取…」，对齐结果落地后清零。
     bool                                         m_snapshotAligning = false;
+
+    // 回收站这次正在重新枚举（打开 / F5 / 外部改动触发的重扫）。
+    // 配合 m_enumPathIsRecycleBin 让状态栏在这些场景显示「正在读取…」，
+    // 而不是只在换目录时显示。普通路径不看这两个标志。
+    bool                                         m_enumInFlight          = false;
+    bool                                         m_enumPathIsRecycleBin  = false;
 
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;

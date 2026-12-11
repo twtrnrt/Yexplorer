@@ -119,9 +119,31 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
 // 不带 FOF_ALLOWUNDO：不进回收站、不可撤销，调用方不要压撤销栈。
 //
 // pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
+// removedPaths：可选出参，回传「删除后核对确实已经不在」的项路径（$R 路径）。
+//   PerformOperations 返回 S_OK 并不等于每一项真的删掉了（回收站命名空间下
+//   实测出现过整批静默无动作），所以删完必须逐项核对一遍存在性：
+//   只有核对到已经不在的才回传，界面只摘这些行，剩下的留在列表里可重试。
 // ----------------------------------------------------------------------------
 HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                           HWND owner);
+                           HWND owner,
+                           std::vector<std::wstring>* removedPaths = nullptr);
+
+// ----------------------------------------------------------------------------
+// 还原结果的分类计数（回收站「还原」用）
+//
+// 为什么要分这么细：文件能读到、但「删除前所在的原文件夹」可能已经不存在，
+// 或者原盘拔了、或者没权限建目录。这几种都得如实告诉用户，不能一声不吭跳过。
+// ----------------------------------------------------------------------------
+struct RestoreOutcome
+{
+    long long requested  = 0;   // 请求还原的项数
+    long long restored    = 0;  // 原文件夹还在，直接搬回
+    long long recreated   = 0;  // 原文件夹不在，新建目录后搬回
+    long long noProperty  = 0;  // 读不到「原位置」属性，跳过
+    long long volumeGone  = 0;  // 原文件所在盘当前不可用（U 盘拔了 / 网络盘断了），跳过
+    long long noPermission = 0; // 原文件夹建不出来（没有权限等），跳过
+    long long otherFailed  = 0; // 其他失败（建 Shell 项失败等），跳过
+};
 
 // ----------------------------------------------------------------------------
 // 按「绝对 PIDL」批量把回收站项还原回原位置（回收站右键「还原」专用）
@@ -129,10 +151,15 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
 // 读每项的「原位置(DeletedFrom) + 原名」，把多个 MoveItem 攒进同一个
 // IFileOperation，一次执行，整批只出一个进度框。不经过撤销栈。
 //
+// 原文件夹不存在时：先按原路径把整条目录链建出来，再搬回去（前提是原盘还在）。
+// 原盘不在 / 建不出目录：跳过该项，计入 outcome 对应分类，交给界面说明原因。
+//
 // pidlBytes：ShellEntry::pidl（枚举时已经拷好的绝对 PIDL 字节）
+// outcome  ：可传 nullptr；传入时把各类计数写回，供界面提示
 // ----------------------------------------------------------------------------
 HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                            HWND owner);
+                            HWND owner,
+                            RestoreOutcome* outcome = nullptr);
 
 // 在指定目录里新建一个文件夹，自动避开重名
 // 比如目录里已有「新建文件夹」，就建「新建文件夹 (2)」

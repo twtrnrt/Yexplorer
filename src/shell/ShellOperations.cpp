@@ -90,6 +90,72 @@ std::wstring VolumeRootOf(const std::wstring& path)
     return L"";
 }
 
+// ----------------------------------------------------------------------------
+// 还原用：该路径所在的卷现在能不能用（U 盘拔了 / 网络盘断了 → 不能用）
+//
+// 只看卷根能不能读到属性，不深入路径（原目录本身不存在，不能拿它判断）。
+// ----------------------------------------------------------------------------
+bool IsRootAvailable(const std::wstring& root)
+{
+    if (root.empty())
+    {
+        return false;
+    }
+
+    const DWORD attr = ::GetFileAttributesW(root.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// ----------------------------------------------------------------------------
+// 还原用：按完整路径把整条目录链建出来（原文件夹被删掉了，还原时得先把它建回来）
+//
+// 为什么逐级建：CreateDirectoryW 只会建最后一级，父级不在就失败；而删除时
+// 父级也可能一起没了，所以要一级一级往上补。
+//
+// 超过 260 字符走 \\?\ 写法（复用公共的 pathutil::MakeLongPath）。
+// 已经存在、或建成功，都返回 true；最后以「目标目录能不能访问」为准。
+// ----------------------------------------------------------------------------
+bool EnsureDirectoryChain(const std::wstring& dir)
+{
+    if (dir.empty())
+    {
+        return false;
+    }
+
+    const std::wstring longDir = pathutil::MakeLongPath(dir);
+
+    // 已经在了就直接返回
+    DWORD attr = ::GetFileAttributesW(longDir.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    {
+        return true;
+    }
+
+    // 逐级建：遇到每个分隔符就把前面的部分尝试建一次。
+    // 对 \\?\C: 这种半截路径建目录会失败，忽略即可，最后统一校验目标目录。
+    for (size_t i = 1; i < longDir.size(); ++i)
+    {
+        if (longDir[i] != L'\\' && longDir[i] != L'/')
+        {
+            continue;
+        }
+
+        // 盘符后面那个分隔符（"C:\"）不用建
+        if (i == 2 && longDir.size() > 1 && longDir[1] == L':')
+        {
+            continue;
+        }
+
+        const std::wstring part = longDir.substr(0, i);
+        ::CreateDirectoryW(part.c_str(), nullptr);   // 已存在会返回 ERROR_ALREADY_EXISTS，忽略
+    }
+
+    ::CreateDirectoryW(longDir.c_str(), nullptr);
+
+    attr = ::GetFileAttributesW(longDir.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 // 读注册表 DWORD；键或值不存在、类型不符时返回默认值。只读本地配置，不遍历回收站。
 DWORD ReadRegDword(HKEY root, const std::wstring& subKey, const wchar_t* valueName, DWORD def)
 {
@@ -1026,8 +1092,14 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
 // 按 PIDL 批量永久删除（回收站多选删除）
 // ============================================================================
 HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                           HWND owner)
+                           HWND owner,
+                           std::vector<std::wstring>* removedPaths)
 {
+    if (removedPaths != nullptr)
+    {
+        removedPaths->clear();
+    }
+
     wil::com_ptr<IFileOperation> operation;
 
     // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站）。
@@ -1038,20 +1110,104 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
         return hr;
     }
 
+    // ------------------------------------------------------------
+    // 删除前先把每个 PIDL 解析成 $R 路径存档
+    //
+    // 两个用途：
+    //   1) 核对 PIDL 本身是否有效（解析不出路径说明给错了项，先记日志排查）；
+    //   2) 删除后按这个路径检查文件还在不在，判断该项到底有没有被删掉。
+    // 解析失败不中断删除，只记为「未知」，事后按未完成处理。
+    // ------------------------------------------------------------
+    std::vector<std::wstring> probePaths(pidlBytes.size());
+    size_t unresolved = 0;
+    for (size_t i = 0; i < pidlBytes.size(); ++i)
+    {
+        const auto& bytes = pidlBytes[i];
+        if (bytes.size() < sizeof(USHORT) * 2)
+        {
+            ++unresolved;
+            continue;
+        }
+        PIDLIST_ABSOLUTE abs = static_cast<PIDLIST_ABSOLUTE>(::CoTaskMemAlloc(bytes.size()));
+        if (abs == nullptr)
+        {
+            ++unresolved;
+            continue;
+        }
+        std::memcpy(abs, bytes.data(), bytes.size());
+        wil::com_ptr<IShellItem> item;
+        if (SUCCEEDED(::SHCreateItemFromIDList(abs, IID_PPV_ARGS(item.put()))))
+        {
+            probePaths[i] = ItemPathOf(item.get());
+        }
+        ::CoTaskMemFree(abs);
+        if (probePaths[i].empty())
+        {
+            ++unresolved;
+        }
+    }
+
+    Logger::Info(L"回收站删除：PIDL " + std::to_wstring(pidlBytes.size()) +
+                 L" 项，其中解析不出路径 " + std::to_wstring(unresolved) + L" 项");
+    // 只打前几条，避免几百项时把日志刷爆
+    for (size_t i = 0; i < probePaths.size() && i < 5; ++i)
+    {
+        Logger::Info(L"回收站删除：待删路径 [" + std::to_wstring(i) + L"] = " + probePaths[i]);
+    }
+
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArrayFromPidls(pidlBytes, items.put());
     if (FAILED(hr))
     {
+        Logger::Warn(L"回收站删除：构造 IShellItemArray 失败 hr=" + Logger::FormatHresult(hr));
         return hr;
     }
 
     hr = operation->DeleteItems(items.get());
     if (FAILED(hr))
     {
+        Logger::Warn(L"回收站删除：DeleteItems 失败 hr=" + Logger::FormatHresult(hr));
         return hr;
     }
 
-    return operation->PerformOperations();
+    const HRESULT performHr = operation->PerformOperations();
+
+    // ------------------------------------------------------------
+    // 删除后逐项核对：只有真的不在了才算删掉
+    //
+    // PerformOperations 成功只代表"这批操作提交完没报错"，不代表每一项都落地。
+    // 回收站命名空间里出现过整批无动作但仍返回 S_OK 的情况，不核对就会出现
+    // "界面上删了、下次刷新又回来"。核对结果原样回传给界面决定摘哪些行。
+    // ------------------------------------------------------------
+    size_t gone = 0, still = 0, unknown = 0;
+    for (const auto& path : probePaths)
+    {
+        if (path.empty())
+        {
+            ++unknown;
+            continue;
+        }
+        const DWORD attr = ::GetFileAttributesW(pathutil::MakeLongPath(path).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES)
+        {
+            ++gone;
+            if (removedPaths != nullptr)
+            {
+                removedPaths->push_back(path);
+            }
+        }
+        else
+        {
+            ++still;
+        }
+    }
+
+    Logger::Info(L"回收站删除：执行 hr=" + Logger::FormatHresult(performHr) +
+                 L"，核对 已删除=" + std::to_wstring(gone) +
+                 L" 仍存在=" + std::to_wstring(still) +
+                 L" 无法核对=" + std::to_wstring(unknown));
+
+    return performHr;
 }
 
 // ============================================================================
@@ -1062,8 +1218,15 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
 // 整批只出一个进度框，和资源管理器多选还原一致。
 // ============================================================================
 HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
-                            HWND owner)
+                            HWND owner,
+                            RestoreOutcome* outcome)
 {
+    if (outcome != nullptr)
+    {
+        *outcome = RestoreOutcome{};
+        outcome->requested = static_cast<long long>(pidlBytes.size());
+    }
+
     if (pidlBytes.empty())
     {
         return E_INVALIDARG;
@@ -1089,12 +1252,14 @@ HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlB
         return hr;
     }
 
-    long long matchCount = 0;
+    long long directCount    = 0;   // 原文件夹还在，直接搬回
+    long long recreatedCount = 0;   // 原文件夹不在，新建后搬回
 
     for (const auto& bytes : pidlBytes)
     {
         if (bytes.size() < sizeof(USHORT) * 2)
         {
+            if (outcome) ++outcome->otherFailed;
             continue;
         }
 
@@ -1107,6 +1272,7 @@ HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlB
         if (FAILED(hr))
         {
             Logger::Warn(L"批量还原：建 ShellItem 失败，跳过该项");
+            if (outcome) ++outcome->otherFailed;
             continue;
         }
 
@@ -1115,31 +1281,79 @@ HRESULT RestoreItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlB
         if (FAILED(item2->GetString(deletedFromKey, &deletedFrom)) || deletedFrom == nullptr)
         {
             Logger::Warn(L"批量还原：读不到原位置属性，跳过该项");
+            if (outcome) ++outcome->noProperty;
             continue;
         }
 
-        wil::com_ptr<IShellItem> destination;
-        hr = ::SHCreateItemFromParsingName(deletedFrom, nullptr,
-                                           IID_PPV_ARGS(destination.put()));
+        const std::wstring originalDir = deletedFrom;
         ::CoTaskMemFree(deletedFrom);
+
+        // 先在原目录直接尝试还原：目录还在就是最省事的一条路
+        wil::com_ptr<IShellItem> destination;
+        hr = ::SHCreateItemFromParsingName(originalDir.c_str(), nullptr,
+                                           IID_PPV_ARGS(destination.put()));
         if (FAILED(hr) || destination == nullptr)
         {
-            Logger::Warn(L"批量还原：原目录打不开，跳过该项");
-            continue;
+            // 原目录打不开：先判断是「盘不在了」还是「盘在、目录被删了」
+            //   盘不在（U 盘拔了 / 网络盘断了）→ 建也白建，跳过
+            //   盘在、目录没了           → 按原路径把整条目录链建出来再搬
+            const std::wstring root = VolumeRootOf(originalDir);
+            if (root.empty() || !IsRootAvailable(root))
+            {
+                Logger::Warn(L"批量还原：原盘不可用，跳过该项：" + originalDir);
+                if (outcome) ++outcome->volumeGone;
+                continue;
+            }
+
+            if (!EnsureDirectoryChain(originalDir))
+            {
+                Logger::Warn(L"批量还原：重建原文件夹失败，跳过该项：" + originalDir);
+                if (outcome) ++outcome->noPermission;
+                continue;
+            }
+
+            hr = ::SHCreateItemFromParsingName(originalDir.c_str(), nullptr,
+                                               IID_PPV_ARGS(destination.put()));
+            if (FAILED(hr) || destination == nullptr)
+            {
+                Logger::Warn(L"批量还原：重建后仍打不开原文件夹，跳过该项：" + originalDir);
+                if (outcome) ++outcome->otherFailed;
+                continue;
+            }
+
+            Logger::Info(L"批量还原：原文件夹已重建 " + originalDir);
+            ++recreatedCount;
+        }
+        else
+        {
+            ++directCount;
         }
 
         // 搬回原目录 = 还原；先攒着，最后一次执行
         operation->MoveItem(item2.get(), destination.get(), nullptr, nullptr);
-        ++matchCount;
     }
 
-    if (matchCount == 0)
+    if (outcome != nullptr)
+    {
+        outcome->restored  = directCount;
+        outcome->recreated = recreatedCount;
+    }
+
+    if (directCount + recreatedCount == 0)
     {
         Logger::Warn(L"批量还原：没有可还原的项");
         return E_FAIL;
     }
 
-    return operation->PerformOperations();
+    // 汇总日志：把各类计数都打出来，出问题时不用再猜
+    HRESULT performHr = operation->PerformOperations();
+    Logger::Info(L"批量还原：直接还原=" + std::to_wstring(directCount) +
+                 L"，重建目录后还原=" + std::to_wstring(recreatedCount) +
+                 L"，原盘不可用=" + std::to_wstring(outcome ? outcome->volumeGone : 0) +
+                 L"，建不出目录=" + std::to_wstring(outcome ? outcome->noPermission : 0) +
+                 L"，其他失败=" + std::to_wstring(outcome ? outcome->otherFailed : 0) +
+                 L"，结果=" + Logger::FormatHresult(performHr));
+    return performHr;
 }
 
 // ============================================================================
