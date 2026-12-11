@@ -92,7 +92,8 @@ static const UINT     kFolderChangeDelayMs  = 250;
 
 // 本程序自己删除 / 还原 / 清空回收站完成后，紧随到达的系统 Shell 通知在这段
 // 时间内抑制掉，不再触发全量重扫（摘行 / 主动刷新已经把表对齐了）。
-static const int      kSelfActionSuppressMs = 500;
+// 窗口要盖住：系统通知本身迟到约 500ms + 目录变化防抖 250ms，留余量取 1000ms。
+static const int      kSelfActionSuppressMs = 1000;
 
 // 启动后空闲预热扩展名图标的定时器（只跑一次，见 WarmUpExtensionIcons）
 static const UINT_PTR kIconWarmTimerId      = 2;
@@ -3479,12 +3480,13 @@ void MainWindow::RestoreTab(size_t index)
     // 增删过条目，时间戳对不上就撕掉旧缓存，切过去重新枚举；时间戳缺失或取不到
     // 磁盘信息时 TabCacheStillFresh 保守返回 true，不动缓存。
     //
-    // 回收站是虚拟目录，读不到目录时间戳，上面的校验对它失效；这里单独判：回收
-    // 站标签不信任旧快照，切回一律重新枚举，否则别处删进来的项看不到、要手动 F5。
+    // 回收站是虚拟目录，读不到目录时间戳，上面的校验对它失效。稳妥版口径：回收站
+    // 标签保留旧快照先贴上兜底（切回不白屏），由 StartEnumeration 贴快照后仍起
+    // 后台枚举拉最新对齐；不再在这里无条件撕掉。非回收站标签仍按新鲜度决定撕不撕。
     const bool isRecycleBinTab =
         ::_wcsicmp(tab.path.c_str(), kRecycleBinPath) == 0;
 
-    if (tab.cachedResult != nullptr && (isRecycleBinTab || !TabCacheStillFresh(tab)))
+    if (tab.cachedResult != nullptr && !isRecycleBinTab && !TabCacheStillFresh(tab))
     {
         tab.cachedResult.reset();
         tab.dirLastWrite = {};
@@ -4794,6 +4796,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // WM_APP_OPERATION_DONE 刷新当前目录；写盘途中枚举可能看到中间态，
     // 半成品的过滤 / 冻结口径后续阶段再处理。
     m_enumToken.Reset();
+    m_snapshotAligning = false;
 
     // 清槽前先抓一份旧结果：回收站增量刷新时拿它做命中沿用的只读快照，
     // 必须在下面清 m_result 之前拷出 shared_ptr，否则同目录刷新槽位已空。
@@ -4868,9 +4871,12 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     }
 
     // 切标签时如果这个目录有缓存，直接复用，不再起枚举线程。
-    if (m_pendingCachedResult != nullptr &&
-        _wcsicmp(m_pendingCachedResult->path.c_str(), path.c_str()) == 0)
+    const bool cachedMatch = m_pendingCachedResult != nullptr &&
+        _wcsicmp(m_pendingCachedResult->path.c_str(), path.c_str()) == 0;
+
+    if (cachedMatch && !isRecycleBinTarget)
     {
+        // 普通目录：新鲜快照直接复用，不起枚举线程（原口径）。
         {
             std::lock_guard<std::mutex> lock(m_resultMutex);
             m_result      = m_pendingCachedResult;
@@ -4881,6 +4887,21 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
         m_pendingCachedResult.reset();
         ::PostMessageW(m_hWnd, WM_APP_ENUM_DONE, static_cast<WPARAM>(m_enumBatch.load()), 0);
         return;
+    }
+
+    if (cachedMatch)
+    {
+        // 回收站稳妥版：旧快照先贴上兜底（切回不白屏），置「对齐中」标志；后台仍起
+        // 枚举线程拉最新，回来走 MergeResult 局部校正，不靠手动 F5。
+        {
+            std::lock_guard<std::mutex> lock(m_resultMutex);
+            m_result      = m_pendingCachedResult;
+            m_resultReady = true;
+            m_elapsedMs   = 0.0;
+            m_enumPath    = path;
+        }
+        m_fileListView.SetResult(m_pendingCachedResult);
+        m_snapshotAligning = true;
     }
     m_pendingCachedResult.reset();
 
@@ -10540,6 +10561,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
             ShowStatusHint(L"路径异常请检查！");
         }
         UpdateNavigationState();
+        m_snapshotAligning = false;
 
         m_pendingPushHistory = false;
         m_navFromEdit         = false;
@@ -10751,6 +10773,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     m_navigationPane.SelectFolderPath(result->path);
 
     UpdateNavigationState();
+    m_snapshotAligning = false;   // 兜底快照已被最新结果替换，状态栏恢复显示项数
     UpdateStatusBar();
 
     Logger::Info(L"枚举完成：路径=" + result->path +
@@ -11396,7 +11419,9 @@ void MainWindow::UpdateStatusBar()
 
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
-        if (m_resultReady && m_result != nullptr)
+        // 回收站兜底快照对齐中：列表虽是旧快照，状态栏仍显示「正在读取…」，让用户
+        // 看得出在更新；对齐结果落地后 m_snapshotAligning 清零，恢复显示项数。
+        if (m_resultReady && m_result != nullptr && !m_snapshotAligning)
         {
             // 分组标题行、占位格都不是真项目，计数时要去掉
             // （否则「此电脑」会显示成 11 项）

@@ -957,6 +957,10 @@ private:
     std::chrono::steady_clock::time_point       m_lastSelfActionDone{};
     bool                                         m_hasSelfActionStamp = false;
 
+    // 切回回收站标签时，先把离开时的旧快照贴上兜底（不白屏），后台仍拉最新对齐：
+    // 这段时间列表是旧快照，但状态栏要显示「正在读取…」，对齐结果落地后清零。
+    bool                                         m_snapshotAligning = false;
+
     // ---- 当前目录的变化监视（别的程序改了文件时自动刷新，不用按 F5）----
     core::FolderWatcher                          m_watcher;
 
