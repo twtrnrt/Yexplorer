@@ -682,12 +682,21 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                   std::vector<std::wstring>* outCopiedPaths,
                   shellops::OpResult* result)
 {
+    // 分段计时：定位大批量复制卡在「建操作 / 解析目标 / 打包准备 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto copyElapsed = [](const std::chrono::steady_clock::time_point& a,
+                          const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     // 挂上逐项结果回调（不需要结果时不挂）
     wil::com_ptr<OperationSink> sink;
@@ -701,6 +710,7 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+    const auto tTarget = std::chrono::steady_clock::now();
 
     // ------------------------------------------------------------------
     // 情况一：在同一目录里复制（Ctrl+C 之后 Ctrl+V 没有换目录）
@@ -747,9 +757,18 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
                 return hr;
             }
         }
+        const auto tRegister = std::chrono::steady_clock::now();
 
         hr = operation->PerformOperations();
         CompleteOperation(operation.get(), result, hr, sinkCookie);
+        const auto tDone = std::chrono::steady_clock::now();
+
+        Logger::Info(L"[复制计时] 同目录 " + std::to_wstring(sourcePaths.size()) +
+                     L" 项 建操作=" + copyElapsed(tEnter, tCreate) +
+                     L"ms 解析目标=" + copyElapsed(tCreate, tTarget) +
+                     L"ms 逐项准备登记=" + copyElapsed(tTarget, tRegister) +
+                     L"ms Perform=" + copyElapsed(tRegister, tDone) +
+                     L"ms 总=" + copyElapsed(tEnter, tDone) + L"ms");
         return hr;
     }
 
@@ -762,15 +781,26 @@ HRESULT CopyItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->CopyItems(items.get(), target.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
     hr = operation->PerformOperations();
     CompleteOperation(operation.get(), result, hr, sinkCookie);
+    const auto tDone = std::chrono::steady_clock::now();
+
+    Logger::Info(L"[复制计时] 跨目录 " + std::to_wstring(sourcePaths.size()) +
+                 L" 项 建操作=" + copyElapsed(tEnter, tCreate) +
+                 L"ms 解析目标=" + copyElapsed(tCreate, tTarget) +
+                 L"ms 打包项=" + copyElapsed(tTarget, tArray) +
+                 L"ms 登记=" + copyElapsed(tArray, tRegister) +
+                 L"ms Perform=" + copyElapsed(tRegister, tDone) +
+                 L"ms 总=" + copyElapsed(tEnter, tDone) + L"ms");
     return hr;
 }
 
@@ -782,12 +812,21 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
                   HWND owner,
                   shellops::OpResult* result)
 {
+    // 分段计时：定位大批量移动卡在「建操作 / 打包项 / 解析目标 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto moveElapsed = [](const std::chrono::steady_clock::time_point& a,
+                          const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     // 挂上逐项结果回调（不需要结果时不挂）
     wil::com_ptr<OperationSink> sink;
@@ -800,6 +839,7 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItem> target;
     hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
@@ -808,15 +848,26 @@ HRESULT MoveItems(const std::vector<std::wstring>& sourcePaths,
     {
         return hr;
     }
+    const auto tTarget = std::chrono::steady_clock::now();
 
     hr = operation->MoveItems(items.get(), target.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
     hr = operation->PerformOperations();
     CompleteOperation(operation.get(), result, hr, sinkCookie);
+    const auto tDone = std::chrono::steady_clock::now();
+
+    Logger::Info(L"[移动计时] " + std::to_wstring(sourcePaths.size()) +
+                 L" 项 建操作=" + moveElapsed(tEnter, tCreate) +
+                 L"ms 打包项=" + moveElapsed(tCreate, tArray) +
+                 L"ms 解析目标=" + moveElapsed(tArray, tTarget) +
+                 L"ms 登记=" + moveElapsed(tTarget, tRegister) +
+                 L"ms Perform=" + moveElapsed(tRegister, tDone) +
+                 L"ms 总=" + moveElapsed(tEnter, tDone) + L"ms");
     return hr;
 }
 
@@ -828,12 +879,21 @@ HRESULT CopyItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
                          HWND owner,
                          std::vector<std::wstring>* /*outCopiedPaths*/)
 {
+    // 分段计时：定位大批量复制卡在「建操作 / 解析目标 / 打包项 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto copyPidlElapsed = [](const std::chrono::steady_clock::time_point& a,
+                              const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItem> target;
     hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
@@ -842,6 +902,7 @@ HRESULT CopyItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
     {
         return hr;
     }
+    const auto tTarget = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArrayFromPidls(pidlBytes, items.put());
@@ -849,14 +910,26 @@ HRESULT CopyItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->CopyItems(items.get(), target.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
-    return operation->PerformOperations();
+    HRESULT performHr = operation->PerformOperations();
+    const auto tDone = std::chrono::steady_clock::now();
+
+    Logger::Info(L"[复制计时] PIDL " + std::to_wstring(pidlBytes.size()) +
+                 L" 项 建操作=" + copyPidlElapsed(tEnter, tCreate) +
+                 L"ms 解析目标=" + copyPidlElapsed(tCreate, tTarget) +
+                 L"ms 打包项=" + copyPidlElapsed(tTarget, tArray) +
+                 L"ms 登记=" + copyPidlElapsed(tArray, tRegister) +
+                 L"ms Perform=" + copyPidlElapsed(tRegister, tDone) +
+                 L"ms 总=" + copyPidlElapsed(tEnter, tDone) + L"ms");
+    return performHr;
 }
 
 // ============================================================================
@@ -866,12 +939,21 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
                          const std::wstring& targetDirectory,
                          HWND owner)
 {
+    // 分段计时：定位大批量移动卡在「建操作 / 解析目标 / 打包项 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto movePidlElapsed = [](const std::chrono::steady_clock::time_point& a,
+                              const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
     HRESULT hr = CreateFileOperation(operation, FOF_ALLOWUNDO, owner);
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItem> target;
     hr = ::SHCreateItemFromParsingName(targetDirectory.c_str(), nullptr,
@@ -880,6 +962,7 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
     {
         return hr;
     }
+    const auto tTarget = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArrayFromPidls(pidlBytes, items.put());
@@ -887,14 +970,26 @@ HRESULT MoveItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlByte
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->MoveItems(items.get(), target.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
-    return operation->PerformOperations();
+    HRESULT performHr = operation->PerformOperations();
+    const auto tDone = std::chrono::steady_clock::now();
+
+    Logger::Info(L"[移动计时] PIDL " + std::to_wstring(pidlBytes.size()) +
+                 L" 项 建操作=" + movePidlElapsed(tEnter, tCreate) +
+                 L"ms 解析目标=" + movePidlElapsed(tCreate, tTarget) +
+                 L"ms 打包项=" + movePidlElapsed(tTarget, tArray) +
+                 L"ms 登记=" + movePidlElapsed(tArray, tRegister) +
+                 L"ms Perform=" + movePidlElapsed(tRegister, tDone) +
+                 L"ms 总=" + movePidlElapsed(tEnter, tDone) + L"ms");
+    return performHr;
 }
 
 // ============================================================================
@@ -1057,6 +1152,14 @@ HRESULT DeleteItems(const std::vector<std::wstring>& paths, HWND owner,
 HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owner,
                               shellops::OpResult* result)
 {
+    // 分段计时：定位大批量永久删除卡在「建操作 / 打包项 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto delPermElapsed = [](const std::chrono::steady_clock::time_point& a,
+                             const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
 
     HRESULT hr = CreateFileOperation(operation, 0, owner);
@@ -1064,6 +1167,7 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     // 挂上逐项结果回调（不需要结果时不挂）
     wil::com_ptr<OperationSink> sink;
@@ -1076,15 +1180,35 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->DeleteItems(items.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
     hr = operation->PerformOperations();
     CompleteOperation(operation.get(), result, hr, sinkCookie);
+    const auto tDone = std::chrono::steady_clock::now();
+
+    size_t doneCount = 0;
+    if (result != nullptr)
+    {
+        for (const auto& item : result->items)
+        {
+            if (item.finished) ++doneCount;
+        }
+    }
+    Logger::Info(L"[永久删除计时] " + std::to_wstring(paths.size()) +
+                 L" 项 建操作=" + delPermElapsed(tEnter, tCreate) +
+                 L"ms 打包项=" + delPermElapsed(tCreate, tArray) +
+                 L"ms 登记=" + delPermElapsed(tArray, tRegister) +
+                 L"ms Perform=" + delPermElapsed(tRegister, tDone) +
+                 L"ms 总=" + delPermElapsed(tEnter, tDone) + L"ms" +
+                 L" 完成=" + std::to_wstring(doneCount) + L"/" +
+                 std::to_wstring(result != nullptr ? result->items.size() : 0));
     return hr;
 }
 
@@ -1094,6 +1218,14 @@ HRESULT DeleteItemsPermanently(const std::vector<std::wstring>& paths, HWND owne
 HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBytes,
                            HWND owner)
 {
+    // 分段计时：定位回收站大批量永久删除卡在「建操作 / 打包项 / 登记 / Perform」哪一段
+    const auto tEnter = std::chrono::steady_clock::now();
+    auto delPidlElapsed = [](const std::chrono::steady_clock::time_point& a,
+                             const std::chrono::steady_clock::time_point& b)
+    {
+        return std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+    };
+
     wil::com_ptr<IFileOperation> operation;
 
     // flags=0：不带 FOF_ALLOWUNDO（永久删除、不进回收站）。
@@ -1103,6 +1235,7 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
     {
         return hr;
     }
+    const auto tCreate = std::chrono::steady_clock::now();
 
     wil::com_ptr<IShellItemArray> items;
     hr = CreateItemArrayFromPidls(pidlBytes, items.put());
@@ -1110,14 +1243,25 @@ HRESULT DeleteItemsByPidls(const std::vector<std::vector<unsigned char>>& pidlBy
     {
         return hr;
     }
+    const auto tArray = std::chrono::steady_clock::now();
 
     hr = operation->DeleteItems(items.get());
     if (FAILED(hr))
     {
         return hr;
     }
+    const auto tRegister = std::chrono::steady_clock::now();
 
-    return operation->PerformOperations();
+    HRESULT performHr = operation->PerformOperations();
+    const auto tDone = std::chrono::steady_clock::now();
+
+    Logger::Info(L"[永久删除计时] PIDL " + std::to_wstring(pidlBytes.size()) +
+                 L" 项 建操作=" + delPidlElapsed(tEnter, tCreate) +
+                 L"ms 打包项=" + delPidlElapsed(tCreate, tArray) +
+                 L"ms 登记=" + delPidlElapsed(tArray, tRegister) +
+                 L"ms Perform=" + delPidlElapsed(tRegister, tDone) +
+                 L"ms 总=" + delPidlElapsed(tEnter, tDone) + L"ms");
+    return performHr;
 }
 
 // ============================================================================
