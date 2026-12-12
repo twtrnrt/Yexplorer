@@ -841,6 +841,14 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFileMenuSpecs(const std::wstrin
                              IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete));
 
+    // 回收站选中项：整批动作（清空回收站 / 还原所有项目），与当前选中项无关；
+    // 分隔线由默认顺序在 delete 之后提供
+    if (IsRecycleBinPath())
+    {
+        specs.push_back(MakeItem(L"emptyBin", L"清空回收站(&E)", kCommandEmptyBin));
+        specs.push_back(MakeItem(L"restoreAll", L"还原所有项目(&A)", kCommandRestoreAll));
+    }
+
     // 回收站项不允许重命名
     specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename,
                              MF_STRING, !IsRecycleBinPath()));
@@ -892,6 +900,14 @@ std::vector<ui::MenuSpec> MainWindow::BuildSingleFolderMenuSpecs(const std::wstr
                              IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete,
                              MF_STRING, !m_menuSuppressDeleteCut));
+
+    // 回收站选中项：整批动作（清空回收站 / 还原所有项目），与当前选中项无关；
+    // 分隔线由默认顺序在 delete 之后提供
+    if (IsRecycleBinPath())
+    {
+        specs.push_back(MakeItem(L"emptyBin", L"清空回收站(&E)", kCommandEmptyBin));
+        specs.push_back(MakeItem(L"restoreAll", L"还原所有项目(&A)", kCommandRestoreAll));
+    }
 
     // 回收站项不允许重命名
     specs.push_back(MakeItem(L"rename", L"重命名(&M)", kCommandRename,
@@ -955,6 +971,14 @@ std::vector<ui::MenuSpec> MainWindow::BuildMultipleMenuSpecs()
     specs.push_back(MakeItem(L"delete",
                              IsRecycleBinPath() ? L"永久删除(&D)" : L"删除(&D)",
                              m_menuPermanentDelete ? kCommandDeletePermanent : kCommandDelete));
+
+    // 回收站选中项：整批动作（清空回收站 / 还原所有项目），与当前选中项无关；
+    // 分隔线由默认顺序在 delete 之后提供
+    if (IsRecycleBinPath())
+    {
+        specs.push_back(MakeItem(L"emptyBin", L"清空回收站(&E)", kCommandEmptyBin));
+        specs.push_back(MakeItem(L"restoreAll", L"还原所有项目(&A)", kCommandRestoreAll));
+    }
 
     // 回收站不提供批量重命名
     specs.push_back(MakeItem(L"batchRename", L"批量重命名(&R)", kCommandBatchRename,

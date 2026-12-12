@@ -99,7 +99,7 @@ unsigned SceneBitFor(MenuScene scene)
 
 const wchar_t* const kBackgroundDefault[] =
 {
-    L"view", L"sort", L"group", L"refresh", L"emptyBin", L"restoreAll", L"sep",
+    L"view", L"sort", L"group", L"refresh", L"sep", L"emptyBin", L"restoreAll", L"sep",
     L"paste", L"sep",
     L"undo", L"redo", L"sep",
     L"newFolder", L"new", L"sep",
@@ -114,6 +114,7 @@ const wchar_t* const kFileDefault[] =
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
+    L"emptyBin", L"restoreAll",
     L"rename", L"sep",
     L"actions", L"sep",
     L"properties",
@@ -125,6 +126,7 @@ const wchar_t* const kFolderDefault[] =
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
+    L"emptyBin", L"restoreAll",
     L"rename", L"sep",
     L"terminal", L"sep",
     L"actions", L"sep",
@@ -137,6 +139,7 @@ const wchar_t* const kMultipleDefault[] =
     L"cut", L"copy", L"copyPath", L"sep",
     L"undo", L"redo", L"sep",
     L"delete", L"sep",
+    L"emptyBin", L"restoreAll",
     L"batchRename", L"sep",
     L"actions", L"sep",
     L"properties",
@@ -254,8 +257,10 @@ const std::vector<MenuItemInfo>& MenuItemCatalog()
         { L"batchRename",      L"批量重命名",       SceneBitMultiple },
 
         { L"restore",          L"还原",             SceneBitFile | SceneBitFolder | SceneBitMultiple },
-        { L"emptyBin",         L"清空回收站",       SceneBitBackground },
-        { L"restoreAll",       L"还原所有项目",     SceneBitBackground },
+        // 清空回收站 / 还原所有项目：回收站四类菜单都出现，场景位覆盖全部；
+        // 普通目录 specs 不提供这两项，运行时按 available 过滤，配置窗口另按回收站专属隐藏。
+        { L"emptyBin",         L"清空回收站",       SceneBitAll },
+        { L"restoreAll",       L"还原所有项目",     SceneBitAll },
 
         { L"undo",             L"撤销",             SceneBitAll },
         { L"redo",             L"恢复",             SceneBitAll },
