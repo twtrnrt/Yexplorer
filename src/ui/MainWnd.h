@@ -326,8 +326,29 @@ private:
     // 是否还有作业在跑（撤销 / 刷新防抖等判断用）
     bool AnyOperationRunning();
 
+    // 作业横条出现的项数阈值：达到才出条，不足完全不反馈；清空回收站不受此限。
+    static constexpr size_t kStatusStripThreshold = 200;
+
+    // 横条作业类别：决定横条底色 / 文字色（文案本身不随类别变）。
+    enum class StatusStripKind {
+        Copy,            // 复制 —— 绿
+        Move,            // 剪切 / 移动 —— 蓝
+        DeleteTrash,     // 删除到回收站 —— 橙
+        DeletePermanent, // 永久删除 —— 红
+        Restore,         // 回收站还原 —— 青
+        EmptyBin         // 清空回收站 —— 红
+    };
+
+    // 一条作业横条：类别（定颜色）+ 居中文案。
+    struct StatusStripItem {
+        StatusStripKind kind;
+        std::wstring    text;
+    };
+
     // 按作业类型拼状态栏“正在处理”文案：删除 / 移动 / 复制分别给一句话，带上总项数
-    std::wstring BuildOperationStatusText(const FileOperationJob& job);
+    std::wstring BuildOperationStatusText(const FileOperationJob& job) const;
+    // 汇总当前需要显示的作业横条条目（正向作业来自 m_jobs；还原 / 清空各一条在跑标志）
+    std::vector<StatusStripItem> CollectStatusStripItems();
     // 是否已有一个「虚拟文件粘贴」在跑（这类进度条是单例，不能并发）
     bool VirtualPasteRunning();
 
@@ -681,6 +702,8 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 刷新导航按钮可用状态、状态栏文本
     void UpdateNavigationState();
     void UpdateStatusBar();
+    // 横条条目数变化后重排内容区，并作废新旧横条区域重绘
+    void RefreshStatusStrip();
 
     // 当前目录里「真正有多少项」——分组标题行不算（标题、状态栏都按它显示）
     size_t RealItemCount();
@@ -1019,16 +1042,20 @@ private:
     bool                                         m_extractStatusShown = false;
     std::wstring                                 m_extractStatusText;
 
-    // ---- 正在跑的后台文件作业（删除 / 移动 / 复制；回收站还原 / 清空）----
+    // ---- 作业状态横条（删除 / 移动 / 复制 / 还原 / 清空，纵向堆叠在状态栏上方）----
     //
-    //   m_opRunningCount —— 在跑作业个数（并发计数，0 = 无）。大于 0 时状态栏让位给
-    //                        “正在删除 / 移动 / 复制 / 还原 N 项…”或“正在清空回收站…”，
-    //                        结束后恢复“N 个项目”。
-    //   m_opStatusText    —— 当前操作文案（界面线程写；多个作业并发时取最新提交的那条）
-    // 覆盖：正向删除/移动/复制、回收站还原、清空回收站；撤销/重做、虚拟文件粘贴、
-    // 清单为空的作业（如建快捷方式）不计入。
-    std::atomic<int>                             m_opRunningCount{ 0 };
-    std::wstring                                 m_opStatusText;
+    //   触发口径（方案 A）：选中项数达到 kStatusStripThreshold 才出横条，不足阈值
+    //   完全不反馈（不写状态栏、不出条）；清空回收站拿不到项数，无条件出条。
+    //   正向作业条目从 m_jobs 派生；还原 / 清空各用一个在跑标志登记。
+    //
+    //   m_restoreRunning  —— 回收站还原在跑（不足阈值不置位）
+    //   m_restoreText     —— 还原横条文案（“正在还原 N 项…”，置位时定好）
+    //   m_emptyBinRunning —— 清空回收站在跑（无条件置位）
+    //   m_statusStripRect —— 横条整体区域（供只作废横条区域重绘）
+    bool                                         m_restoreRunning = false;
+    std::wstring                                 m_restoreText;
+    bool                                         m_emptyBinRunning = false;
+    RECT                                         m_statusStripRect = {};
 
     // 取消标志用 shared_ptr 交给后台线程：窗口关闭/析构时线程可能还在跑，
     // 用共享所有权就不会读到已经销毁的成员

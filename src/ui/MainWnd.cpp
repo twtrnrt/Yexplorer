@@ -1381,6 +1381,56 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             ::FillRect(hdc, &m_paneDividerRect, ::GetSysColorBrush(COLOR_3DLIGHT));
         }
 
+        // ---- 作业状态横条（状态栏正上方，逐条填色 + 居中文案）----
+        {
+            const auto stripItems = CollectStatusStripItems();
+            if (!stripItems.empty())
+            {
+                const int stripHeight = Scale(22);
+                HFONT oldFont = reinterpret_cast<HFONT>(::SelectObject(hdc, m_hUiFont));
+                ::SetBkMode(hdc, TRANSPARENT);
+
+                for (size_t i = 0; i < stripItems.size(); ++i)
+                {
+                    RECT r = m_statusStripRect;
+                    r.top    = m_statusStripRect.top + static_cast<int>(i) * stripHeight;
+                    r.bottom = m_statusStripRect.top + static_cast<int>(i + 1) * stripHeight;
+
+                    // 按类别取底色 / 文字色（文案本身不随类别变）
+                    COLORREF back      = RGB(255, 255, 255);
+                    COLORREF textColor = RGB(32, 32, 32);
+                    switch (stripItems[i].kind)
+                    {
+                        case StatusStripKind::Copy:            back = RGB(226, 244, 226); textColor = RGB(0, 120, 60); break;
+                        case StatusStripKind::Move:            back = RGB(221, 235, 247); textColor = RGB(0, 80, 160); break;
+                        case StatusStripKind::DeleteTrash:     back = RGB(255, 242, 204); textColor = RGB(176, 110, 0); break;
+                        case StatusStripKind::DeletePermanent: back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
+                        case StatusStripKind::Restore:         back = RGB(214, 240, 240); textColor = RGB(0, 110, 110); break;
+                        case StatusStripKind::EmptyBin:        back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
+                    }
+
+                    HBRUSH backBrush = ::CreateSolidBrush(back);
+                    ::FillRect(hdc, &r, backBrush);
+                    ::DeleteObject(backBrush);
+
+                    ::SetTextColor(hdc, textColor);
+                    ::DrawTextW(hdc, stripItems[i].text.c_str(), -1, &r,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    // 条与条之间 1px 细分隔线（最底一条不画）
+                    if (i + 1 < stripItems.size())
+                    {
+                        RECT line = r;
+                        line.top    = r.bottom - 1;
+                        line.bottom = r.bottom;
+                        ::FillRect(hdc, &line, ::GetSysColorBrush(COLOR_3DLIGHT));
+                    }
+                }
+
+                ::SelectObject(hdc, oldFont);
+            }
+        }
+
         ::EndPaint(m_hWnd, &paint);
         return 0;
     }
@@ -1815,13 +1865,17 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         std::unique_ptr<shellops::RestoreOutcome> outcome(
             reinterpret_cast<shellops::RestoreOutcome*>(lParam));
 
-        // 摘掉还原 / 清空动作的状态栏反馈：两条路在入口对称置位，这里统一复位；
-        // 只有计数归 0 才清文案，让后续 UpdateStatusBar 恢复成“N 个项目”。
-        if (m_opRunningCount.fetch_sub(1) == 1)
+        // 摘掉还原 / 清空横条反馈：outcome 非空是还原，空指针是清空，分别翻对应标志。
+        if (outcome != nullptr)
         {
-            m_opStatusText.clear();
-            m_lastStatusText.clear();
+            m_restoreRunning = false;
+            m_restoreText.clear();
         }
+        else
+        {
+            m_emptyBinRunning = false;
+        }
+        RefreshStatusStrip();
 
         m_lastSelfActionDone = std::chrono::steady_clock::now();
         m_hasSelfActionStamp  = true;
@@ -2089,6 +2143,9 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         }
     }
 
+    // 作业已摘出 m_jobs：横条条目随之变化，重排并重绘横条区域
+    RefreshStatusStrip();
+
     if (!job)
     {
         Logger::Warn(L"操作完成消息找不到对应作业，jobId=" + std::to_wstring(jobId));
@@ -2101,19 +2158,8 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         job->thread.join();
     }
 
-    // 摘掉本作业的状态栏反馈：并发下只有最后一个归 0 才清文案，让 UpdateStatusBar
-    // 自然恢复成“N 个项目”。放在所有分支之前，撤销 / 重做提前 return 也能复位。
-    // 与提交处条件完全对称：只统计正向、非虚拟粘贴、清单非空的三通道。
-    if (job->direction == FileOperationJob::JobDirection::Forward &&
-        !job->virtualPaste &&
-        !job->sourcePaths.empty())
-    {
-        if (m_opRunningCount.fetch_sub(1) == 1)
-        {
-            m_opStatusText.clear();
-            m_lastStatusText.clear();   // 让后续 UpdateStatusBar 真把项数写回去
-        }
-    }
+    // 本作业已在上面从 m_jobs 摘掉：横条条目由 CollectStatusStripItems() 实时派生，
+    // 这里无需再做计数摘除；撤销 / 重做、虚拟粘贴本就不进横条。
 
     // ------------------------------------------------------------
     // 撤销 / 重做作业：回传后按方向收尾，不走正向复制 / 移动 / 删除那套记账和摘行。
@@ -5930,10 +5976,14 @@ void MainWindow::RestoreSelection()
         return;
     }
 
-    // 状态栏反馈：这批还在还原，先把“正在还原 N 项…”挂上去（与正向作业共用同一套计数/文案）
-    m_opRunningCount.fetch_add(1);
-    m_opStatusText = L"正在还原 " + std::to_wstring(pidls.size()) + L" 项…";
+    // 横条反馈：项数达到阈值才出条（方案 A，不足阈值完全不反馈）；文案在此定好。
+    if (pidls.size() >= kStatusStripThreshold)
+    {
+        m_restoreRunning = true;
+        m_restoreText = L"正在还原 " + std::to_wstring(pidls.size()) + L" 项…";
+    }
     UpdateStatusBar();
+    RefreshStatusStrip();
 
     HWND owner = m_hWnd;
     std::thread([pidls, owner]()
@@ -6047,10 +6097,10 @@ void MainWindow::EmptyRecycleBin()
         return;
     }
 
-    // 状态栏反馈：正在清空回收站（整批清空，拿不到项数，只给一句提示）
-    m_opRunningCount.fetch_add(1);
-    m_opStatusText = L"正在清空回收站…";
+    // 横条反馈：整批清空拿不到项数，无条件出条（不受阈值限制）。
+    m_emptyBinRunning = true;
     UpdateStatusBar();
+    RefreshStatusStrip();
 
     HWND owner = m_hWnd;
     std::thread([owner]()
@@ -6197,7 +6247,7 @@ void MainWindow::DoDelete(bool permanent)
 
 // 按作业类型拼状态栏“正在处理”文案：删除 / 移动 / 复制各一句，带上总项数；
 // 类型未知（None）时退成通用的“正在处理”。
-std::wstring MainWindow::BuildOperationStatusText(const FileOperationJob& job)
+std::wstring MainWindow::BuildOperationStatusText(const FileOperationJob& job) const
 {
     const std::wstring count = std::to_wstring(job.sourcePaths.size()) + L" 项…";
 
@@ -6208,6 +6258,66 @@ std::wstring MainWindow::BuildOperationStatusText(const FileOperationJob& job)
         case FileOperationKind::Copy:   return L"正在复制 " + count;
         default:                        return L"正在处理 " + count;
     }
+}
+
+// 汇总当前需要显示的作业横条条目：
+//   正向作业从 m_jobs 派生（正向、非虚拟粘贴、清单非空、项数达阈值）；
+//   还原 / 清空各按在跑标志追加一条。条目顺序即横条自上而下的顺序。
+std::vector<MainWindow::StatusStripItem> MainWindow::CollectStatusStripItems()
+{
+    std::vector<StatusStripItem> items;
+
+    {
+        std::lock_guard<std::mutex> lock(m_jobsMutex);
+        for (const auto& job : m_jobs)
+        {
+            // 只统计正向作业；撤销 / 重做、虚拟粘贴、空清单不进横条
+            if (job->direction != FileOperationJob::JobDirection::Forward)
+            {
+                continue;
+            }
+            if (job->virtualPaste || job->sourcePaths.empty())
+            {
+                continue;
+            }
+            // 方案 A：不足阈值的小批量完全不出条
+            if (job->sourcePaths.size() < kStatusStripThreshold)
+            {
+                continue;
+            }
+
+            StatusStripKind kind;
+            switch (job->kind)
+            {
+                case FileOperationKind::Copy:
+                    kind = StatusStripKind::Copy;
+                    break;
+                case FileOperationKind::Move:
+                    kind = StatusStripKind::Move;
+                    break;
+                case FileOperationKind::Delete:
+                    kind = job->permanent ? StatusStripKind::DeletePermanent
+                                           : StatusStripKind::DeleteTrash;
+                    break;
+                default:
+                    continue;   // None 等未归类作业不进横条
+            }
+
+            items.push_back({ kind, BuildOperationStatusText(*job) });
+        }
+    }
+
+    if (m_restoreRunning)
+    {
+        items.push_back({ StatusStripKind::Restore, m_restoreText });
+    }
+
+    if (m_emptyBinRunning)
+    {
+        items.push_back({ StatusStripKind::EmptyBin, L"正在清空回收站…" });
+    }
+
+    return items;
 }
 
 bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
@@ -6225,17 +6335,10 @@ bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
         m_jobs.push_back(job);
     }
 
-    // 状态栏反馈：这批还在处理，先把“正在处理 N 项…”挂上去。
-    // 只统计正向删除 / 移动 / 复制；撤销 / 重做、虚拟文件粘贴（有自己的进度条）、
-    // 清单为空的作业（如建快捷方式）不计入，避免出现“0 项…”。
-    if (job->direction == FileOperationJob::JobDirection::Forward &&
-        !job->virtualPaste &&
-        !job->sourcePaths.empty())
-    {
-        m_opRunningCount.fetch_add(1);
-        m_opStatusText = BuildOperationStatusText(*job);
-        UpdateStatusBar();
-    }
+    // 横条反馈不在此处登记：正向作业条目由 CollectStatusStripItems() 从 m_jobs 派生，
+    // 过滤口径为 正向(Forward)、非虚拟粘贴、清单非空、项数达到阈值；不足阈值不出条。
+    // 撤销 / 重做、虚拟文件粘贴、清单为空的作业（如建快捷方式）不进横条。
+    RefreshStatusStrip();
 
     job->thread = std::thread([operation, notifyWindow, job, jobId]()
     {
@@ -11341,6 +11444,25 @@ void MainWindow::LayoutChildren()
     ::GetWindowRect(m_hStatusBar, &statusRect);
     int statusHeight = statusRect.bottom - statusRect.top;
 
+    // ---- 作业状态横条（状态栏正上方，纵向堆叠）----
+    // 条目由派生方法汇总；每条固定高度，总高从内容区让出。
+    const auto stripItems = CollectStatusStripItems();
+    const int stripHeight = Scale(22);
+    const int stripTotalHeight = static_cast<int>(stripItems.size()) * stripHeight;
+
+    // 状态栏顶边换算成客户区坐标，横条就贴在它上边
+    POINT statusTop = { statusRect.left, statusRect.top };
+    ::ScreenToClient(m_hWnd, &statusTop);
+
+    m_statusStripRect.left   = 0;
+    m_statusStripRect.right  = clientWidth;
+    m_statusStripRect.bottom = statusTop.y;
+    m_statusStripRect.top   = statusTop.y - stripTotalHeight;
+    if (m_statusStripRect.top < 0)
+    {
+        m_statusStripRect.top = 0;
+    }
+
     // ------------------------------------------------------------------
     // 子窗口批量布局
     //
@@ -11430,9 +11552,9 @@ void MainWindow::LayoutChildren()
     m_addressDividerRect.bottom = tabBarHeight + navHeight + 1;
 
     // ---- 左侧导航栏 + 文件列表 ----
-    // 内容区从横线下面 1 像素开始
+    // 内容区从横线下面 1 像素开始；底部横条占掉的高度要让出来
     int contentY      = tabBarHeight + navHeight + 1;
-    int contentHeight = bodyHeight - 1;
+    int contentHeight = bodyHeight - 1 - stripTotalHeight;
     if (contentHeight < 0)
     {
         contentHeight = 0;
@@ -11628,6 +11750,23 @@ static std::wstring SelectedSizeText(unsigned long long bytes)
     return format::CapacityText(static_cast<uint64_t>(bytes));
 }
 
+// 横条条目数变化后：先记旧区域，重排内容区与横条区域，再把新旧区域并集作废重绘，
+// 避免旧横条残留、新横条不出现。
+void MainWindow::RefreshStatusStrip()
+{
+    if (m_hWnd == nullptr)
+    {
+        return;
+    }
+
+    RECT oldStrip = m_statusStripRect;
+    LayoutChildren();
+
+    RECT dirty = oldStrip;
+    ::UnionRect(&dirty, &dirty, &m_statusStripRect);
+    ::InvalidateRect(m_hWnd, &dirty, FALSE);
+}
+
 void MainWindow::UpdateStatusBar()
 {
     if (m_hStatusBar == nullptr)
@@ -11655,18 +11794,8 @@ void MainWindow::UpdateStatusBar()
         return;
     }
 
-    // 正在跑删除 / 移动 / 复制：状态栏让位给“正在处理 N 项…”，不盖成“N 个项目”。
-    // 作业结束计数归 0 后，UpdateStatusBar 自然恢复项数。
-    if (m_opRunningCount.load() > 0)
-    {
-        if (m_opStatusText == m_lastStatusText)
-        {
-            return;
-        }
-        m_lastStatusText = m_opStatusText;
-        ::SendMessageW(m_hStatusBar, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(m_opStatusText.c_str()));
-        return;
-    }
+    // 作业反馈走状态栏上方的横条（CollectStatusStripItems 派生），不再占用状态栏文案；
+    // 这里照常走“正在读取 / N 个项目”的常规显示流程。
 
     std::wstring text;
 
