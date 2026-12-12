@@ -345,6 +345,13 @@ bool ValidateMenuOrder(const std::vector<std::wstring>& order, MenuScene scene)
     return true;
 }
 
+// 回收站专属内置项：只在回收站右键出现；普通目录配置窗口不列出这两行。
+// restore = 还原（搬回原位置）；emptyBin = 清空回收站。
+bool IsRecycleBinBuiltin(const std::wstring& id)
+{
+    return id == L"restore" || id == L"emptyBin";
+}
+
 namespace
 {
 

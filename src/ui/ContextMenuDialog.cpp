@@ -826,6 +826,10 @@ void ContextMenuDialog::ReloadScene()
         }
         if (info == nullptr) continue;
 
+        // 回收站专属项（还原 / 清空回收站）不进普通目录的配置清单，
+        // 避免在普通目录右键配置里出现这两行用不到的勾选项。
+        if (IsRecycleBinBuiltin(info->id)) continue;
+
         Row row;
         row.kind = Row::Kind::Builtin;
         row.section = 0;

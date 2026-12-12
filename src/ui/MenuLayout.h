@@ -159,6 +159,10 @@ std::vector<std::wstring> ResolveMenuOrder(const MenuLayout& layout,
 // 不合法时 Load 会整份回默认，避免把一份坏配置带进右键。
 bool ValidateMenuOrder(const std::vector<std::wstring>& order, MenuScene scene);
 
+// 判断某个内置项 ID 是否「回收站专属」：只在回收站右键出现，普通目录的
+// 配置窗口不把它列成可勾选的一行。当前为 restore（还原）、emptyBin（清空回收站）。
+bool IsRecycleBinBuiltin(const std::wstring& id);
+
 // 生成新的动作 ID（"a1"、"a2"…）
 std::wstring NewActionId(const MenuLayout& layout);
 
