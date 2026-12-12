@@ -1407,7 +1407,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                         case StatusStripKind::DeletePermanent: back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
                         case StatusStripKind::Restore:         back = RGB(214, 240, 240); textColor = RGB(0, 110, 110); break;
                         case StatusStripKind::EmptyBin:        back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
-                        case StatusStripKind::ReadingBin:      back = RGB(210, 229, 248); textColor = RGB(15, 62, 124); break;
+                        case StatusStripKind::ReadingBin:      back = RGB(248, 218, 218); textColor = RGB(160, 24, 24); break;
                     }
 
                     HBRUSH backBrush = ::CreateSolidBrush(back);
@@ -5137,6 +5137,14 @@ void MainWindow::RefreshCurrentFolder()
 
 void MainWindow::DoCopy()
 {
+    // 回收站加载中：拦 Ctrl+C 快捷键（右键菜单此时已被 ShowContextMenu 整体挡住，进不到这里）。
+    if (BinBusy())
+    {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
+        return;
+    }
+
     std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
 
     // 控制面板、"此电脑"里的控制项这类虚拟对象（没有真实文件系统路径）
@@ -5218,6 +5226,14 @@ void MainWindow::DoCopyPath()
 
 void MainWindow::DoCut()
 {
+    // 回收站加载中：拦 Ctrl+X 快捷键（右键菜单此时已被 ShowContextMenu 整体挡住，进不到这里）。
+    if (BinBusy())
+    {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
+        return;
+    }
+
     // 压缩包内部：暂不支持剪切
     //
     // 容器里的项是虚拟项，剪贴板里放 CF_HDROP（真实路径清单）对被剪的那一项
