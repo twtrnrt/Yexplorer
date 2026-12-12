@@ -1815,6 +1815,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         std::unique_ptr<shellops::RestoreOutcome> outcome(
             reinterpret_cast<shellops::RestoreOutcome*>(lParam));
 
+        // 摘掉还原 / 清空动作的状态栏反馈：两条路在入口对称置位，这里统一复位；
+        // 只有计数归 0 才清文案，让后续 UpdateStatusBar 恢复成“N 个项目”。
+        if (m_opRunningCount.fetch_sub(1) == 1)
+        {
+            m_opStatusText.clear();
+            m_lastStatusText.clear();
+        }
+
         m_lastSelfActionDone = std::chrono::steady_clock::now();
         m_hasSelfActionStamp  = true;
         RefreshCurrentFolder();
@@ -5922,6 +5930,11 @@ void MainWindow::RestoreSelection()
         return;
     }
 
+    // 状态栏反馈：这批还在还原，先把“正在还原 N 项…”挂上去（与正向作业共用同一套计数/文案）
+    m_opRunningCount.fetch_add(1);
+    m_opStatusText = L"正在还原 " + std::to_wstring(pidls.size()) + L" 项…";
+    UpdateStatusBar();
+
     HWND owner = m_hWnd;
     std::thread([pidls, owner]()
     {
@@ -6033,6 +6046,11 @@ void MainWindow::EmptyRecycleBin()
     {
         return;
     }
+
+    // 状态栏反馈：正在清空回收站（整批清空，拿不到项数，只给一句提示）
+    m_opRunningCount.fetch_add(1);
+    m_opStatusText = L"正在清空回收站…";
+    UpdateStatusBar();
 
     HWND owner = m_hWnd;
     std::thread([owner]()
