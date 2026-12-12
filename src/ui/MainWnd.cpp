@@ -1407,6 +1407,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                         case StatusStripKind::DeletePermanent: back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
                         case StatusStripKind::Restore:         back = RGB(214, 240, 240); textColor = RGB(0, 110, 110); break;
                         case StatusStripKind::EmptyBin:        back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
+                        case StatusStripKind::ReadingBin:      back = RGB(232, 235, 239); textColor = RGB(74, 84, 97); break;
                     }
 
                     HBRUSH backBrush = ::CreateSolidBrush(back);
@@ -5031,6 +5032,8 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     if (!isSameDir || m_enumPathIsRecycleBin)
     {
         UpdateStatusBar();
+        // 回收站读取中提示横条随状态出现：作废横条区域重绘（UpdateStatusBar 只写状态栏文字，不重绘横条）。
+        RefreshStatusStrip();
     }
 
     UpdateNavigationState();
@@ -5965,6 +5968,12 @@ void MainWindow::RestoreSelection()
         return;
     }
 
+    // 回收站读取中：还原单项先拦掉，加载完再操作。
+    if (BinBusy())
+    {
+        return;
+    }
+
     auto pidls = m_fileListView.GetSelectedPidlBytes();
 
     // 诊断：还原入口把关键输入照出来，便于区分「没走到这里」「选中项没 pidl」
@@ -6033,6 +6042,12 @@ void MainWindow::RestoreSelection()
 void MainWindow::RestoreAll()
 {
     if (!IsRecycleBinPath())
+    {
+        return;
+    }
+
+    // 回收站读取中：还原全部先拦掉，加载完再操作。
+    if (BinBusy())
     {
         return;
     }
@@ -6181,6 +6196,12 @@ void MainWindow::EmptyRecycleBin()
         return;
     }
 
+    // 回收站读取中：清空回收站先拦掉，加载完再操作。
+    if (BinBusy())
+    {
+        return;
+    }
+
     // 横条反馈：整批清空拿不到项数，无条件出条（不受阈值限制）。
     m_emptyBinRunning = true;
     UpdateStatusBar();
@@ -6219,6 +6240,12 @@ void MainWindow::EmptyRecycleBin()
 
 void MainWindow::DoDelete(bool permanent)
 {
+    // 回收站读取中：删除（回收站内即永久删除）先拦掉，加载完再操作。
+    if (BinBusy())
+    {
+        return;
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<std::wstring> selected = m_fileListView.GetSelectedPaths();
     const auto tPick = std::chrono::steady_clock::now();
@@ -6399,6 +6426,13 @@ std::vector<MainWindow::StatusStripItem> MainWindow::CollectStatusStripItems()
     if (m_emptyBinRunning)
     {
         items.push_back({ StatusStripKind::EmptyBin, L"正在清空回收站…" });
+    }
+
+    // 回收站读取中：常驻一条加载提示横条，加载完自动消失。
+    if (BinBusy())
+    {
+        items.push_back({ StatusStripKind::ReadingBin,
+                          L"回收站项目越多加载越慢，请等待加载完成再进行操作！" });
     }
 
     return items;
@@ -8749,6 +8783,13 @@ bool MainWindow::IsRecycleBinPath() const
     return ::_wcsicmp(path.c_str(), kRecycleBinPath) == 0;
 }
 
+// 回收站读取中：在回收站标签且（枚举读取中 或 旧快照兜底对齐中）。
+// 与状态栏「正在读取」同一口径，避免两处判断分叉。
+bool MainWindow::BinBusy() const
+{
+    return IsRecycleBinPath() && (m_enumInFlight || m_snapshotAligning);
+}
+
 // 目录是否适合叠加自动分组（不看当前选没选分组）：
 // 普通磁盘目录；此电脑走自带形态分组，压缩包内部是虚拟项，::/shell: 是虚拟命名空间，都排除。
 // 回收站单独放行：它按「删除日期」分组，走的是普通日期分组流程。
@@ -9635,6 +9676,12 @@ void MainWindow::SaveWindowState()
 
 void MainWindow::DoRename(size_t index, const std::wstring& newName)
 {
+    // 防御：回收站条目不支持重命名，绕过入口直接改名也在此挡掉。
+    if (IsRecycleBinPath())
+    {
+        return;
+    }
+
     std::wstring oldPath = m_fileListView.ItemPath(index);
     std::wstring oldName = m_fileListView.ItemName(index);
 
@@ -10916,6 +10963,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     if (result == nullptr)
     {
         UpdateStatusBar();
+        RefreshStatusStrip();
         return;
     }
 
@@ -10989,6 +11037,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
         }
         UpdateNavigationState();
         m_snapshotAligning = false;
+        RefreshStatusStrip();
 
         m_pendingPushHistory = false;
         m_navFromEdit         = false;
@@ -11202,6 +11251,8 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     UpdateNavigationState();
     m_snapshotAligning = false;   // 兜底快照已被最新结果替换，状态栏恢复显示项数
     UpdateStatusBar();
+    // 读取结束：刷掉回收站读取中提示横条（UpdateStatusBar 不重绘横条区域）。
+    RefreshStatusStrip();
 
     Logger::Info(L"枚举完成：路径=" + result->path +
                  L"，HRESULT=" + Logger::FormatHresult(result->hr) +

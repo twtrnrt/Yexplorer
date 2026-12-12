@@ -339,7 +339,8 @@ private:
         DeleteTrash,     // 删除到回收站 —— 橙
         DeletePermanent, // 永久删除 —— 红
         Restore,         // 回收站还原 —— 青
-        EmptyBin         // 清空回收站 —— 红
+        EmptyBin,        // 清空回收站 —— 红
+        ReadingBin       // 回收站读取中 —— 蓝灰（加载提示横条）
     };
 
     // 一条作业横条：类别（定颜色）+ 居中文案。
@@ -627,6 +628,9 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     void OnColumnClick(int column);
     bool IsSortDisabledHere() const;      // 此电脑分组视图：排序整体禁用
     bool IsRecycleBinPath() const;        // 当前路径是不是回收站（删除时间/删除日期文案专用判定）
+    // 回收站是否处于读取中：在回收站标签且（枚举读取中 或 旧快照兜底对齐中）。
+    // 加载中内部操作（右键/删除/还原/清空）据此拦截；口径与状态栏「正在读取」一致。
+    bool BinBusy() const;
     // 槽里结果是否已就绪且属于当前正在浏览的路径：枚举进行中（旧结果还占着槽）返回 false，
     // 排序 / 重排等交互据此直接忽略，避免拿上个目录的旧条目刷表。
     bool ResultReadyForInteraction();

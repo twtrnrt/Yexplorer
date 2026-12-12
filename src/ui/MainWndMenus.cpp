@@ -53,6 +53,12 @@
 
 void MainWindow::ShowContextMenu(POINT screenPoint)
 {
+    // 回收站读取中：内部操作先拦掉，不弹右键菜单（加载完再操作）。
+    if (BinBusy())
+    {
+        return;
+    }
+
     // 每次弹菜单前把上一次的自绘项数据清掉（下面的 owner-draw 项要用到它们）
     m_menuDrawItems.clear();
     for (HBITMAP bitmap : m_menuBitmaps) ::DeleteObject(bitmap);

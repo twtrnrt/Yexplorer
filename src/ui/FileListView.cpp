@@ -2195,6 +2195,12 @@ void FileListView::BeginRenameSelected()
         return;
     }
 
+    // 回收站条目不支持重命名：F2、慢速点击进改名框前一律拦掉。
+    if (IsRecycleBinListViewPath(CurrentPath()))
+    {
+        return;
+    }
+
     // 已经进入改名：清掉挂起的延迟改名定时器，别让它稍后又触发一次
     ::KillTimer(m_hWnd, kRenamePendingTimer);
     m_pendingRenameItem = -1;
