@@ -2809,6 +2809,9 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
     case kCommandRestore:
         RestoreSelection();
         return true;
+    case kCommandRestoreAll:
+        RestoreAll();
+        return true;
     case kCommandEmptyBin:
         EmptyRecycleBin();
         return true;
@@ -6019,6 +6022,87 @@ void MainWindow::RestoreSelection()
 
         // 结果指针交给界面（界面用完 delete）：lParam 为空表示「没有统计要报」，
         // 清空回收站那条路走的就是空指针。
+        ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE,
+                       static_cast<WPARAM>(hr),
+                       reinterpret_cast<LPARAM>(outcome.release()));
+    }).detach();
+}
+
+// 回收站「还原所有项目」：把回收站全部条目（不依赖选中项）搬回原位置。
+// 数据通道、后台线程、结果反馈都复用选中项还原那一套，差别只在 PIDL 取全量。
+void MainWindow::RestoreAll()
+{
+    if (!IsRecycleBinPath())
+    {
+        return;
+    }
+
+    // 从当前枚举结果里收集全部条目的绝对 PIDL（跳过组标题 / 占位格）
+    std::vector<std::vector<unsigned char>> pidls;
+    std::shared_ptr<shell::EnumerateResult> result = CurrentResult();
+    if (result != nullptr)
+    {
+        for (const shell::ShellEntry& entry : result->entries)
+        {
+            if (entry.isGroupHeader || entry.isSpacer)
+            {
+                continue;
+            }
+            if (entry.pidl.empty())
+            {
+                continue;
+            }
+            pidls.push_back(entry.pidl);
+        }
+    }
+
+    Logger::Info(L"还原所有项目：当前路径=" + m_history.Current() +
+                 L"，全量 pidl 数=" + std::to_wstring(pidls.size()) +
+                 L"，列表项数=" + std::to_wstring(m_fileListView.ItemCount()));
+
+    if (pidls.empty())
+    {
+        Logger::Warn(L"还原所有项目：没有可还原的条目，直接返回");
+        return;
+    }
+
+    // 横条反馈：项数达到阈值才出条（复用还原通道，青色调）；不足阈值完全不反馈
+    if (pidls.size() >= kStatusStripThreshold)
+    {
+        m_restoreRunning = true;
+        m_restoreText = L"正在还原 " + std::to_wstring(pidls.size()) + L" 项…";
+    }
+    UpdateStatusBar();
+    RefreshStatusStrip();
+
+    HWND owner = m_hWnd;
+    std::thread([pidls, owner]()
+    {
+        // 后台线程自己初始化 COM（STA）：IFileOperation 必须在 STA 公寓里跑
+        HRESULT initHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+        HRESULT hr = E_FAIL;
+        auto outcome = std::make_unique<shellops::RestoreOutcome>();
+
+        if (SUCCEEDED(initHr) || initHr == RPC_E_CHANGED_MODE)
+        {
+            hr = shellops::RestoreItemsByPidls(pidls, owner, outcome.get());
+            if (FAILED(hr))
+            {
+                Logger::Warn(L"还原所有项目失败：" + Logger::FormatHresult(hr));
+            }
+        }
+        else
+        {
+            Logger::Error(L"还原所有项目线程 COM 初始化失败：" + Logger::FormatHresult(initHr));
+        }
+
+        if (SUCCEEDED(initHr))
+        {
+            ::CoUninitialize();
+        }
+
+        // 结果指针交给界面（非空 = 还原，走 ReportRestoreOutcome）
         ::PostMessageW(owner, WM_APP_BIN_ACTION_DONE,
                        static_cast<WPARAM>(hr),
                        reinterpret_cast<LPARAM>(outcome.release()));

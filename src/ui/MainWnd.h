@@ -122,9 +122,10 @@ static const int kCommandGroupDate       = 3323;  // 按修改日期
 static const int kCommandGroupNameInitial= 3324;  // 按名称首字母
 static const int kCommandGroupSize       = 3325;  // 按大小
 
-// 回收站专用：还原选中项 / 清空回收站
+// 回收站专用：还原选中项 / 清空回收站 / 还原所有项目
 static const int kCommandRestore   = 3326;  // 还原（搬回原位置，不进撤销栈）
 static const int kCommandEmptyBin  = 3327;  // 清空回收站
+static const int kCommandRestoreAll = 3328; // 还原所有项目（把回收站全部条目搬回原位置）
 
 // 重命名快捷键
 static const int kCommandRename     = 3109;  // F2
@@ -297,6 +298,8 @@ private:
 
     // 回收站专用：把选中项还原回原位置（走 Shell restore 动词，不进撤销栈）；清空整个回收站
     void RestoreSelection();
+    // 回收站专用：把回收站全部条目（不依赖选中项）还原回原位置；走同一后台还原通道
+    void RestoreAll();
 
     // 还原结果反馈：全成功且没重建目录就安静；重建过目录走状态栏说一句；
     // 有跳过项则弹窗逐个原因列清楚（否则用户看到"点了没反应"）。

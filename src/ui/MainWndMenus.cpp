@@ -749,6 +749,8 @@ std::vector<ui::MenuSpec> MainWindow::BuildBackgroundMenuSpecs()
     if (IsRecycleBinPath())
     {
         specs.push_back(MakeItem(L"emptyBin", L"清空回收站(&E)", kCommandEmptyBin));
+        // 「还原所有项目」：不依赖选中项，把回收站全部条目搬回原位置
+        specs.push_back(MakeItem(L"restoreAll", L"还原所有项目(&A)", kCommandRestoreAll));
     }
 
     const std::wstring currentPath = m_history.Current();

@@ -99,7 +99,7 @@ unsigned SceneBitFor(MenuScene scene)
 
 const wchar_t* const kBackgroundDefault[] =
 {
-    L"view", L"sort", L"group", L"refresh", L"emptyBin", L"sep",
+    L"view", L"sort", L"group", L"refresh", L"emptyBin", L"restoreAll", L"sep",
     L"paste", L"sep",
     L"undo", L"redo", L"sep",
     L"newFolder", L"new", L"sep",
@@ -255,6 +255,7 @@ const std::vector<MenuItemInfo>& MenuItemCatalog()
 
         { L"restore",          L"还原",             SceneBitFile | SceneBitFolder | SceneBitMultiple },
         { L"emptyBin",         L"清空回收站",       SceneBitBackground },
+        { L"restoreAll",       L"还原所有项目",     SceneBitBackground },
 
         { L"undo",             L"撤销",             SceneBitAll },
         { L"redo",             L"恢复",             SceneBitAll },
@@ -345,11 +346,11 @@ bool ValidateMenuOrder(const std::vector<std::wstring>& order, MenuScene scene)
     return true;
 }
 
-// 回收站专属内置项：只在回收站右键出现；普通目录配置窗口不列出这两行。
-// restore = 还原（搬回原位置）；emptyBin = 清空回收站。
+// 回收站专属内置项：只在回收站右键出现；普通目录配置窗口不列出这些行。
+// restore = 还原（搬回原位置）；emptyBin = 清空回收站；restoreAll = 还原所有项目。
 bool IsRecycleBinBuiltin(const std::wstring& id)
 {
-    return id == L"restore" || id == L"emptyBin";
+    return id == L"restore" || id == L"emptyBin" || id == L"restoreAll";
 }
 
 namespace
