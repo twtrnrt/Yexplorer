@@ -1407,7 +1407,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                         case StatusStripKind::DeletePermanent: back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
                         case StatusStripKind::Restore:         back = RGB(214, 240, 240); textColor = RGB(0, 110, 110); break;
                         case StatusStripKind::EmptyBin:        back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
-                        case StatusStripKind::ReadingBin:      back = RGB(232, 235, 239); textColor = RGB(74, 84, 97); break;
+                        case StatusStripKind::ReadingBin:      back = RGB(210, 229, 248); textColor = RGB(15, 62, 124); break;
                     }
 
                     HBRUSH backBrush = ::CreateSolidBrush(back);
@@ -4900,6 +4900,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     // 半成品的过滤 / 冻结口径后续阶段再处理。
     m_enumToken.Reset();
     m_snapshotAligning = false;
+    m_binHintShowing   = false;   // 新一轮枚举开始：清掉上一轮的拦截提示横条
 
     // 回收站这次要在重新枚举：置「读取中」标志，状态栏据此显示「正在读取…」。
     // 打开回收站、按 F5、外部改动触发的自动刷新，走的都是这里，用户要求这些
@@ -5968,9 +5969,11 @@ void MainWindow::RestoreSelection()
         return;
     }
 
-    // 回收站读取中：还原单项先拦掉，加载完再操作。
+    // 回收站读取中：还原单项先拦掉，弹出拦截提示横条。
     if (BinBusy())
     {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
         return;
     }
 
@@ -6046,9 +6049,11 @@ void MainWindow::RestoreAll()
         return;
     }
 
-    // 回收站读取中：还原全部先拦掉，加载完再操作。
+    // 回收站读取中：还原全部先拦掉，弹出拦截提示横条。
     if (BinBusy())
     {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
         return;
     }
 
@@ -6196,9 +6201,11 @@ void MainWindow::EmptyRecycleBin()
         return;
     }
 
-    // 回收站读取中：清空回收站先拦掉，加载完再操作。
+    // 回收站读取中：清空回收站先拦掉，弹出拦截提示横条。
     if (BinBusy())
     {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
         return;
     }
 
@@ -6240,9 +6247,11 @@ void MainWindow::EmptyRecycleBin()
 
 void MainWindow::DoDelete(bool permanent)
 {
-    // 回收站读取中：删除（回收站内即永久删除）先拦掉，加载完再操作。
+    // 回收站读取中：删除（回收站内即永久删除）先拦掉，弹出拦截提示横条。
     if (BinBusy())
     {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
         return;
     }
 
@@ -6428,8 +6437,8 @@ std::vector<MainWindow::StatusStripItem> MainWindow::CollectStatusStripItems()
         items.push_back({ StatusStripKind::EmptyBin, L"正在清空回收站…" });
     }
 
-    // 回收站读取中：常驻一条加载提示横条，加载完自动消失。
-    if (BinBusy())
+    // 回收站加载提示横条：只在用户尝试被拦操作后弹出，没操作不弹。
+    if (m_binHintShowing)
     {
         items.push_back({ StatusStripKind::ReadingBin,
                           L"回收站项目越多加载越慢，请等待加载完成再进行操作！" });
@@ -10962,6 +10971,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     // 结果槽没东西可贴（罕见）：先把「正在读取」退掉再走，别把提示卡在那儿。
     if (result == nullptr)
     {
+        m_binHintShowing = false;
         UpdateStatusBar();
         RefreshStatusStrip();
         return;
@@ -11037,6 +11047,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
         }
         UpdateNavigationState();
         m_snapshotAligning = false;
+        m_binHintShowing   = false;
         RefreshStatusStrip();
 
         m_pendingPushHistory = false;
@@ -11250,6 +11261,7 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
 
     UpdateNavigationState();
     m_snapshotAligning = false;   // 兜底快照已被最新结果替换，状态栏恢复显示项数
+    m_binHintShowing   = false;   // 读取结束：清掉拦截提示横条
     UpdateStatusBar();
     // 读取结束：刷掉回收站读取中提示横条（UpdateStatusBar 不重绘横条区域）。
     RefreshStatusStrip();

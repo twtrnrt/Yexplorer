@@ -53,9 +53,11 @@
 
 void MainWindow::ShowContextMenu(POINT screenPoint)
 {
-    // 回收站读取中：内部操作先拦掉，不弹右键菜单（加载完再操作）。
+    // 回收站读取中：内部操作先拦掉，不弹右键菜单；弹出拦截提示横条。
     if (BinBusy())
     {
+        m_binHintShowing = true;
+        RefreshStatusStrip();
         return;
     }
 

@@ -1062,6 +1062,9 @@ private:
     bool                                         m_restoreRunning = false;
     std::wstring                                 m_restoreText;
     bool                                         m_emptyBinRunning = false;
+    // 回收站加载中被拦过一次：提示横条只在用户尝试被拦操作后弹出，没操作不弹；
+    // 新一轮枚举开始 / 本次枚举结束时清掉。
+    bool                                         m_binHintShowing = false;
     RECT                                         m_statusStripRect = {};
 
     // 取消标志用 shared_ptr 交给后台线程：窗口关闭/析构时线程可能还在跑，
