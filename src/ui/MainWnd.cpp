@@ -2093,6 +2093,20 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         job->thread.join();
     }
 
+    // 摘掉本作业的状态栏反馈：并发下只有最后一个归 0 才清文案，让 UpdateStatusBar
+    // 自然恢复成“N 个项目”。放在所有分支之前，撤销 / 重做提前 return 也能复位。
+    // 与提交处条件完全对称：只统计正向、非虚拟粘贴、清单非空的三通道。
+    if (job->direction == FileOperationJob::JobDirection::Forward &&
+        !job->virtualPaste &&
+        !job->sourcePaths.empty())
+    {
+        if (m_opRunningCount.fetch_sub(1) == 1)
+        {
+            m_opStatusText.clear();
+            m_lastStatusText.clear();   // 让后续 UpdateStatusBar 真把项数写回去
+        }
+    }
+
     // ------------------------------------------------------------
     // 撤销 / 重做作业：回传后按方向收尾，不走正向复制 / 移动 / 删除那套记账和摘行。
     //   成功：从原栈移走，压到对侧栈；失败：解除进行中标记，留在原栈可以再试。
@@ -6163,6 +6177,21 @@ void MainWindow::DoDelete(bool permanent)
 //   发一条带作业 ID 的消息，主窗口按 ID 取自己的上下文刷新列表、记撤销。
 // ============================================================================
 
+// 按作业类型拼状态栏“正在处理”文案：删除 / 移动 / 复制各一句，带上总项数；
+// 类型未知（None）时退成通用的“正在处理”。
+std::wstring MainWindow::BuildOperationStatusText(const FileOperationJob& job)
+{
+    const std::wstring count = std::to_wstring(job.sourcePaths.size()) + L" 项…";
+
+    switch (job.kind)
+    {
+        case FileOperationKind::Delete: return L"正在删除 " + count;
+        case FileOperationKind::Move:   return L"正在移动 " + count;
+        case FileOperationKind::Copy:   return L"正在复制 " + count;
+        default:                        return L"正在处理 " + count;
+    }
+}
+
 bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
                                     std::function<HRESULT()> operation)
 {
@@ -6176,6 +6205,18 @@ bool MainWindow::StartFileOperation(std::shared_ptr<FileOperationJob> job,
     {
         std::lock_guard<std::mutex> lock(m_jobsMutex);
         m_jobs.push_back(job);
+    }
+
+    // 状态栏反馈：这批还在处理，先把“正在处理 N 项…”挂上去。
+    // 只统计正向删除 / 移动 / 复制；撤销 / 重做、虚拟文件粘贴（有自己的进度条）、
+    // 清单为空的作业（如建快捷方式）不计入，避免出现“0 项…”。
+    if (job->direction == FileOperationJob::JobDirection::Forward &&
+        !job->virtualPaste &&
+        !job->sourcePaths.empty())
+    {
+        m_opRunningCount.fetch_add(1);
+        m_opStatusText = BuildOperationStatusText(*job);
+        UpdateStatusBar();
     }
 
     job->thread = std::thread([operation, notifyWindow, job, jobId]()
@@ -11593,6 +11634,19 @@ void MainWindow::UpdateStatusBar()
         m_lastStatusText.clear();
 
         m_pasteBar.RefreshText();
+        return;
+    }
+
+    // 正在跑删除 / 移动 / 复制：状态栏让位给“正在处理 N 项…”，不盖成“N 个项目”。
+    // 作业结束计数归 0 后，UpdateStatusBar 自然恢复项数。
+    if (m_opRunningCount.load() > 0)
+    {
+        if (m_opStatusText == m_lastStatusText)
+        {
+            return;
+        }
+        m_lastStatusText = m_opStatusText;
+        ::SendMessageW(m_hStatusBar, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(m_opStatusText.c_str()));
         return;
     }
 

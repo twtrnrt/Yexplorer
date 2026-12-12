@@ -325,6 +325,9 @@ private:
 
     // 是否还有作业在跑（撤销 / 刷新防抖等判断用）
     bool AnyOperationRunning();
+
+    // 按作业类型拼状态栏“正在处理”文案：删除 / 移动 / 复制分别给一句话，带上总项数
+    std::wstring BuildOperationStatusText(const FileOperationJob& job);
     // 是否已有一个「虚拟文件粘贴」在跑（这类进度条是单例，不能并发）
     bool VirtualPasteRunning();
 
@@ -1015,6 +1018,15 @@ private:
     std::atomic<bool>                            m_extractInProgress{ false };
     bool                                         m_extractStatusShown = false;
     std::wstring                                 m_extractStatusText;
+
+    // ---- 正在跑的正向文件作业（删除 / 移动 / 复制）----
+    //
+    //   m_opRunningCount —— 在跑作业个数（并发计数，0 = 无）。大于 0 时状态栏让位给
+    //                        “正在删除 / 移动 / 复制 N 项…”，结束后恢复“N 个项目”。
+    //   m_opStatusText    —— 当前操作文案（界面线程写；多个作业并发时取最新提交的那条）
+    // 仅统计正向三通道；撤销 / 重做、虚拟文件粘贴、清单为空的作业不计入。
+    std::atomic<int>                             m_opRunningCount{ 0 };
+    std::wstring                                 m_opStatusText;
 
     // 取消标志用 shared_ptr 交给后台线程：窗口关闭/析构时线程可能还在跑，
     // 用共享所有权就不会读到已经销毁的成员
