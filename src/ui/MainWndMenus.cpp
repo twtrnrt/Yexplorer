@@ -1019,13 +1019,20 @@ void MainWindow::RenderMenu(HMENU menu, ContextScene scene,
     const std::wstring actionPrimaryPath =
         actionContext.paths.empty() ? actionContext.currentDir : actionContext.paths.front();
 
+    // 回收站是虚拟命名空间：不挂用户自定义快捷动作，也不挂第三方应用动态组，
+    // 只渲染上面的内置 specs；普通目录维持现状。
+    const bool recycleBin = IsRecycleBinPath();
+
     std::vector<const ui::CustomAction*> matchingActions;
-    for (const ui::CustomAction& action : layout.actions)
+    if (!recycleBin)
     {
-        if (action.enabled &&
-            shell::ActionMatchesPath(action, layoutScene, actionPrimaryPath, actionContext.paths))
+        for (const ui::CustomAction& action : layout.actions)
         {
-            matchingActions.push_back(&action);
+            if (action.enabled &&
+                shell::ActionMatchesPath(action, layoutScene, actionPrimaryPath, actionContext.paths))
+            {
+                matchingActions.push_back(&action);
+            }
         }
     }
 
@@ -1042,22 +1049,25 @@ void MainWindow::RenderMenu(HMENU menu, ContextScene scene,
     std::vector<ThirdEntry> thirdItems;
     bool hasThirdApp = false;
 
-    auto thirdIt = layout.thirdParty.find(thirdSceneKey);
-    if (thirdIt != layout.thirdParty.end())
+    if (!recycleBin)
     {
-        for (const ui::ThirdPartySelection& selection : thirdIt->second)
+        auto thirdIt = layout.thirdParty.find(thirdSceneKey);
+        if (thirdIt != layout.thirdParty.end())
         {
-            if (selection.key == L"sep")
+            for (const ui::ThirdPartySelection& selection : thirdIt->second)
             {
-                thirdItems.push_back({ nullptr, true });
-                continue;
-            }
+                if (selection.key == L"sep")
+                {
+                    thirdItems.push_back({ nullptr, true });
+                    continue;
+                }
 
-            const shell::AppSourceRow* app = shell::FindAppSourceRow(selection.key);
-            if (app == nullptr) continue;
-            if ((app->scenes & thirdSceneBit) == 0) continue;
-            thirdItems.push_back({ app, false });
-            hasThirdApp = true;
+                const shell::AppSourceRow* app = shell::FindAppSourceRow(selection.key);
+                if (app == nullptr) continue;
+                if ((app->scenes & thirdSceneBit) == 0) continue;
+                thirdItems.push_back({ app, false });
+                hasThirdApp = true;
+            }
         }
     }
 
