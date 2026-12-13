@@ -620,7 +620,7 @@ private:
                                  int alive);
 
 // 左栏里点了一项：是目录就进去，是程序/快捷方式就启动它
-void OpenPinnedOrFolder(const std::wstring& path);
+void OpenPinnedOrFolder(const std::wstring& path, bool isFolderLike);
 
 // 把拖进左栏固定区的东西记进配置文件（只记路径，不动文件本身）
 void AddPinnedItems(const std::vector<std::wstring>& sources);

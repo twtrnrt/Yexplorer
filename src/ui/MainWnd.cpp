@@ -835,9 +835,9 @@ void MainWindow::CreateChildControls()
     else
     {
         // 点导航栏里的「桌面」「下载」「C:」→ 进目录；点固定区里的程序 → 启动它
-        m_navigationPane.SetNavigateCallback([this](const std::wstring& path)
+        m_navigationPane.SetNavigateCallback([this](const std::wstring& path, bool isFolderLike)
         {
-            OpenPinnedOrFolder(path);
+            OpenPinnedOrFolder(path, isFolderLike);
         });
 
         // 固定区：先把配置文件里记着的那些显示出来（第一次运行时是空的，显示提示行）
@@ -10266,16 +10266,16 @@ void MainWindow::RegisterDropTargets()
 // ============================================================================
 
 // 左栏点了一项：是目录就进去，是程序 / 快捷方式就启动它
-void MainWindow::OpenPinnedOrFolder(const std::wstring& path)
+void MainWindow::OpenPinnedOrFolder(const std::wstring& path, bool isFolderLike)
 {
     if (path.empty())
     {
         return;
     }
 
-    DWORD attributes = ::GetFileAttributesW(path.c_str());
-
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    // 目录类节点（常用位置 / 盘根 / 配置标记为文件夹的固定项）：直接进后台枚举，
+    // 点击时不再回磁盘查属性，避免首次进入掉线网络盘主线程被 SMB 超时卡住。
+    if (isFolderLike)
     {
         // 左栏最上面那几个「常用位置」（桌面/下载/文档/图片/音乐）：
         // 点它们进去以后，地址栏显示名字（「文档」）、向上回「主文件夹」，
@@ -10292,7 +10292,7 @@ void MainWindow::OpenPinnedOrFolder(const std::wstring& path)
         return;
     }
 
-    // 不是目录 → 当程序启动（.exe / .lnk 交给系统，效果和双击一样）
+    // 程序 / 文档类固定项：交给系统按关联启动（.exe / .lnk 效果和双击一样）
     HINSTANCE result = ::ShellExecuteW(m_hWnd, L"open", path.c_str(),
                                       nullptr, nullptr, SW_SHOWNORMAL);
 

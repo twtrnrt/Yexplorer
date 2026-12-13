@@ -33,7 +33,9 @@
 class NavigationPane
 {
 public:
-    using NavigateCallback = std::function<void(const std::wstring& path)>;
+    // 点击导航节点的回调：path 为节点路径，isFolderLike 为节点建树时已知的类型
+    // （常用位置 / 盘根为目录；固定项按配置 isFolder 标记）。点击时不再回磁盘查属性。
+    using NavigateCallback = std::function<void(const std::wstring& path, bool isFolderLike)>;
 
     NavigationPane() = default;
     ~NavigationPane();

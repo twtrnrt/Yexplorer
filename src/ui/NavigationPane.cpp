@@ -805,7 +805,7 @@ LRESULT NavigationPane::HandleNotify(LPARAM lParam)
 
     if (m_onNavigate && !m_nodes[nodeIndex].path.empty())
     {
-        m_onNavigate(m_nodes[nodeIndex].path);
+        m_onNavigate(m_nodes[nodeIndex].path, m_nodes[nodeIndex].isFolderLike);
     }
 
     return 0;
