@@ -39,6 +39,34 @@ bool IsRecycleBinListViewPath(const std::wstring& path)
     return ::_wcsicmp(normalized.c_str(),
                       L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0;
 }
+
+// 恢复选中的批量上限：待恢复选中项 ≤ 此值时，按路径建索引逐项恢复；
+// 超过此值则清空选中、不再恢复。
+// 背景：大批量刷新 / 还原后，旧选中项基本都已不在新结果里，若用"外层路径 ×
+// 内层全表"的双层遍历，每条旧路径都要扫完整张表，几千项时主线程会被卡几十秒。
+constexpr size_t kMaxRestoreSelection = 300;
+
+// 把当前条目按"小写完整路径"建成 路径 → 行号 索引。
+// 返回的表里查不到的路径，说明这项在刷新 / 重排后已经不在列表里，调用方直接跳过即可。
+// 用标准库 unordered_map，不引入第三方依赖；key 统一转小写，和原来 _wcsicmp 忽略大小写口径一致。
+std::unordered_map<std::wstring, size_t> BuildEntryIndexByPath(
+    const std::vector<shell::ShellEntry>& entries)
+{
+    std::unordered_map<std::wstring, size_t> index;
+    index.reserve(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        const std::wstring& fullPath = entries[i].fullPath;
+        if (fullPath.empty())
+        {
+            continue;
+        }
+        std::wstring lowered = fullPath;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+        index.emplace(std::move(lowered), i);
+    }
+    return index;
+}
 }
 
 // ============================================================================
@@ -1696,24 +1724,36 @@ void FileListView::RestoreSelectionAndScroll(const std::vector<std::wstring>& se
     ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(-1),
                    reinterpret_cast<LPARAM>(&clearItem));
 
-    // 恢复选中（按完整路径找，条目增减 / 重排之后行号会变，路径唯一不重名认错）
-    for (const auto& path : selectedPaths)
+    // 方案 A：待恢复选中在限额内，才建索引逐项恢复；
+    // 方案 B：超限直接放弃恢复选中（旧项基本已不在新结果里，清空即可）。
+    std::unordered_map<std::wstring, size_t> index;
+    if (selectedPaths.size() <= kMaxRestoreSelection)
     {
-        for (size_t i = 0; i < m_result->entries.size(); ++i)
+        index = BuildEntryIndexByPath(m_result->entries);
+
+        for (const auto& path : selectedPaths)
         {
-            if (::_wcsicmp(m_result->entries[i].fullPath.c_str(), path.c_str()) == 0)
+            if (path.empty())
             {
-                LVITEMW item = {};
-                item.stateMask = LVIS_SELECTED;
-                item.state     = LVIS_SELECTED;
-                ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(i),
-                               reinterpret_cast<LPARAM>(&item));
-                break;
+                continue;
             }
+            std::wstring lowered = path;
+            ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+            const auto it = index.find(lowered);
+            if (it == index.end())
+            {
+                continue;   // 刷新后这一项已不在列表里：跳过
+            }
+
+            LVITEMW item = {};
+            item.stateMask = LVIS_SELECTED;
+            item.state     = LVIS_SELECTED;
+            ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(it->second),
+                           reinterpret_cast<LPARAM>(&item));
         }
     }
 
-    // 恢复滚动位置（尽量让原来顶部那一行还在顶部附近）
+    // 恢复滚动位置（尽量让原来顶部那一行还在顶部附近；只查一条，单线遍历即可）
     if (!topPath.empty())
     {
         for (size_t i = 0; i < m_result->entries.size(); ++i)
@@ -1792,20 +1832,35 @@ void FileListView::SelectPaths(const std::vector<std::wstring>& paths)
     ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(-1),
                    reinterpret_cast<LPARAM>(&clearItem));
 
+    // 方案 B：待恢复路径超过上限——放弃恢复选中，保持清空即可（不再逐项扫表）。
+    if (paths.size() > kMaxRestoreSelection)
+    {
+        return;
+    }
+
+    // 方案 A：先建"路径 → 行号"索引，再按路径查表命中点亮；
+    // 不再用"外层路径 × 内层全表"的双层遍历，旧项已不在新结果时也不会扫到底。
+    const auto index = BuildEntryIndexByPath(m_result->entries);
+
     for (const auto& path : paths)
     {
-        for (size_t i = 0; i < m_result->entries.size(); ++i)
+        if (path.empty())
         {
-            if (_wcsicmp(m_result->entries[i].fullPath.c_str(), path.c_str()) == 0)
-            {
-                LVITEMW item = {};
-                item.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-                item.state     = LVIS_SELECTED | LVIS_FOCUSED;
-                ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(i),
-                               reinterpret_cast<LPARAM>(&item));
-                break;
-            }
+            continue;
         }
+        std::wstring lowered = path;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+        const auto it = index.find(lowered);
+        if (it == index.end())
+        {
+            continue;   // 刷新后这一项已不在列表里：跳过
+        }
+
+        LVITEMW item = {};
+        item.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        item.state     = LVIS_SELECTED | LVIS_FOCUSED;
+        ::SendMessageW(m_hWnd, LVM_SETITEMSTATE, static_cast<WPARAM>(it->second),
+                       reinterpret_cast<LPARAM>(&item));
     }
 }
 
