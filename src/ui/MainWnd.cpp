@@ -108,17 +108,18 @@ static const UINT_PTR kStatusHintTimerId    = 4;
 static const UINT     kStatusHintDelayMs    = 2500;
 
 // ----------------------------------------------------------------------------
-// Ctrl+滚轮切档位：链条 16px 组 → 48 → 96 → 128 → 256，到顶 / 到底停住不循环。
-// 0 = 小图标 / 列表 / 详细信息这一组；1 = 现有大图标(48)；2/3/4 = 2.4 新增三档。
+// Ctrl+滚轮切档位：链条 16px 组 → 平铺 → 大图标(48) → 96 → 128 → 256，到顶 / 到底停住不循环。
+// 0 = 小图标 / 列表 / 详细信息这一组；1 = 平铺；2 = 大图标(48)；3/4/5 = 96/128/256 三档。
 // ----------------------------------------------------------------------------
 static int ViewStepIndex(FileListView::ViewMode mode)
 {
     switch (mode)
     {
-    case FileListView::ViewMode::LargeIcon: return 1;
-    case FileListView::ViewMode::Icon96:    return 2;
-    case FileListView::ViewMode::Icon128:   return 3;
-    case FileListView::ViewMode::Icon256:   return 4;
+    case FileListView::ViewMode::Tiles:     return 1;
+    case FileListView::ViewMode::LargeIcon: return 2;
+    case FileListView::ViewMode::Icon96:    return 3;
+    case FileListView::ViewMode::Icon128:   return 4;
+    case FileListView::ViewMode::Icon256:   return 5;
     default:                                return 0;
     }
 }
@@ -128,10 +129,11 @@ static FileListView::ViewMode ViewModeForStep(int step)
 {
     switch (step)
     {
-    case 1: return FileListView::ViewMode::LargeIcon;
-    case 2: return FileListView::ViewMode::Icon96;
-    case 3: return FileListView::ViewMode::Icon128;
-    case 4: return FileListView::ViewMode::Icon256;
+    case 1: return FileListView::ViewMode::Tiles;
+    case 2: return FileListView::ViewMode::LargeIcon;
+    case 3: return FileListView::ViewMode::Icon96;
+    case 4: return FileListView::ViewMode::Icon128;
+    case 5: return FileListView::ViewMode::Icon256;
     default:return FileListView::ViewMode::Details;
     }
 }
@@ -1307,8 +1309,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         }
 
         // 窗口宽度变了，「此电脑」平铺一行能放几块卡片就变了，
-        // 分组标题后面的占位格数要跟着重算，否则标题行填不满、卡片会乱跑
+        // 分组标题后面的占位格数要跟着重算，否则标题行填不满、卡片会乱跑。
         RefreshThisPcGrouping();
+
+        // 普通目录分组：按新的一行格数重排占位格（此电脑已在上面处理）。
+        RelayoutGroupingAfterResize();
         return 0;
 
     // --------------------------------------------------------------
@@ -1614,16 +1619,20 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
 
-        // Ctrl+滚轮：在图标档位间切换（此电脑 / 控制面板的平铺视图不参与）。
-        // 上滚变大、下滚变小；到 256 再向上、在 16 组再向下都停住。
-        if ((wParam & MK_CONTROL) && m_viewMode != FileListView::ViewMode::Tiles)
+        // Ctrl+滚轮：在图标档位间切换（链条：详细/小图标/列表 → 平铺 → 大图标 → 96/128/256）。
+        // 上滚变大、下滚变小；到 256 再向上、在最左组再向下都停住。
+        // 退回最左组时恢复离开前的那个具体视图（小图标回小图标、列表回列表、详细回详细），
+        // 不统一落详细信息。
+        if (wParam & MK_CONTROL)
         {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             int step = ViewStepIndex(m_viewMode);
             step = (delta > 0) ? (step + 1) : (step - 1);
             if (step < 0) step = 0;
-            if (step > 4) step = 4;
-            ApplyViewMode(ViewModeForStep(step), true);
+            if (step > 5) step = 5;
+            const FileListView::ViewMode target =
+                (step == 0) ? m_baseGroupMode : ViewModeForStep(step);
+            ApplyViewMode(target, true);
             return 0;
         }
         break;
@@ -8747,8 +8756,12 @@ void MainWindow::SortEntries()
         return;
     }
 
-    const bool tiles = (CurrentGroupingViewMode() == FileListView::ViewMode::Tiles);
-    const int perRow = tiles ? m_fileListView.TilesPerRow() : 1;
+    // 平铺 / 小图标是多列网格：按格宽算一行几格，标题后补占位格把行填满；
+    // 详细 / 列表一行一条，perRow=1。
+    const FileListView::ViewMode gv  = CurrentGroupingViewMode();
+    const bool grid = (gv == FileListView::ViewMode::Tiles ||
+                       gv == FileListView::ViewMode::SmallIcon);
+    const int perRow = grid ? m_fileListView.TilesPerRow() : 1;
     SortAndGroupEntries(result->entries, perRow);
 }
 
@@ -8777,7 +8790,35 @@ void MainWindow::SortAndGroupEntries(std::vector<shell::ShellEntry>& entries, in
     // 分组生效：按当前分组键重新聚合、插标题行（含平铺占位格）
     if (IsGroupingApplicable() && IsGroupingView(CurrentGroupingViewMode()))
     {
-        ApplyGrouping(entries, perRow);
+        ApplyGrouping(entries, perRow, perRow == 1);
+    }
+}
+
+// 窗口宽度变化后：普通目录分组按新的一行格数重算占位格。
+// 此电脑走 RefreshThisPcGrouping（自带分组形态），这里只处理普通目录。
+void MainWindow::RelayoutGroupingAfterResize()
+{
+    if (!IsGroupingApplicable() || !ResultReadyForInteraction() || m_result == nullptr)
+    {
+        return;
+    }
+
+    // 平铺 / 小图标按新格数重算占位；详细 / 列表一行一条。
+    const FileListView::ViewMode gvR = CurrentGroupingViewMode();
+    const bool  gridR = (gvR == FileListView::ViewMode::Tiles ||
+                         gvR == FileListView::ViewMode::SmallIcon);
+    const int   perRow = gridR ? m_fileListView.TilesPerRow() : 1;
+
+    const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
+    const std::wstring topPath                   = m_fileListView.GetTopItemPath();
+
+    SortAndGroupEntries(m_result->entries, perRow);
+    m_fileListView.SetResult(CurrentResult());
+
+    m_fileListView.SelectPaths(selectedPaths);
+    if (!topPath.empty())
+    {
+        m_fileListView.EnsureVisiblePath(topPath);
     }
 }
 
@@ -8787,10 +8828,22 @@ FileListView::ViewMode MainWindow::CurrentGroupingViewMode() const
 {
     if (m_viewMode == FileListView::ViewMode::Details ||
         m_viewMode == FileListView::ViewMode::List ||
+        m_viewMode == FileListView::ViewMode::SmallIcon ||
         m_viewMode == FileListView::ViewMode::Tiles)
     {
         return m_viewMode;
     }
+
+    // 大图标 / 96/128/256 档位不参与分组：兜底回一个非分组视图，
+    // 别被默认详情视图误判成分组视图。
+    if (m_viewMode == FileListView::ViewMode::LargeIcon ||
+        m_viewMode == FileListView::ViewMode::Icon96 ||
+        m_viewMode == FileListView::ViewMode::Icon128 ||
+        m_viewMode == FileListView::ViewMode::Icon256)
+    {
+        return FileListView::ViewMode::LargeIcon;
+    }
+
     return DefaultViewModeForCurrentPath();
 }
 
@@ -8798,6 +8851,7 @@ bool MainWindow::IsGroupingView(FileListView::ViewMode mode)
 {
     return mode == FileListView::ViewMode::Details ||
            mode == FileListView::ViewMode::List ||
+           mode == FileListView::ViewMode::SmallIcon ||
            mode == FileListView::ViewMode::Tiles;
 }
 
@@ -9019,7 +9073,7 @@ static ResolvedGroup ResolveGroupKey(const shell::ShellEntry& e, core::GroupBy b
     }
 }
 
-void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow)
+void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow, bool blankRowAboveHeader)
 {
     if (m_groupBy == core::GroupBy::None)
     {
@@ -9084,6 +9138,15 @@ void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perR
     {
         Group& g = groups[gi];
 
+        // 非第一组：标题上方插一个空行（仅详细 / 列表视图，平铺已有间隔）。
+        // 复用 spacer 标记：不选中、不双击、空文本，占一行高度。
+        if (blankRowAboveHeader && gi > 0)
+        {
+            shell::ShellEntry blank;
+            blank.isSpacer = true;
+            out.push_back(std::move(blank));
+        }
+
         // 组标题：组名 (数量)
         shell::ShellEntry header;
         header.name = g.name + L" (" + std::to_wstring(g.items.size()) + L")";
@@ -9103,16 +9166,20 @@ void MainWindow::ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perR
             out.push_back(std::move(e));
         }
 
-        // 非最后一组：组末没填满的行补占位格，否则下一组标题会挤到半行
+        // 非最后一组：组末没填满的行补占位格，否则下一组标题会挤到半行。
+        // 刚好铺满整行（余数 0）时不补，否则会多出一整行空占位。
         if (gi + 1 < groups.size())
         {
             const int remainder =
                 static_cast<int>(g.items.size() % static_cast<size_t>(perRow));
-            for (int i = remainder; i < perRow; ++i)
+            if (remainder != 0)
             {
-                shell::ShellEntry spacer;
-                spacer.isSpacer = true;
-                out.push_back(std::move(spacer));
+                for (int i = remainder; i < perRow; ++i)
+                {
+                    shell::ShellEntry spacer;
+                    spacer.isSpacer = true;
+                    out.push_back(std::move(spacer));
+                }
             }
         }
     }
@@ -9497,6 +9564,13 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
 
     m_viewMode = mode;
 
+    // 切到最左组（详细 / 小图标 / 列表）时记下这个具体视图，供 Ctrl+滚轮从平铺/大档退回该组时恢复；
+    // 切到平铺、大图标、96/128/256 时不动基准。
+    if (ViewStepIndex(mode) == 0)
+    {
+        m_baseGroupMode = mode;
+    }
+
     // 当前位置是不是「此电脑」「控制面板」这类独立记忆的位置。
     // 只比路径字符串，零成本。
     const std::wstring locKey = ViewLocationKeyForPath(m_history.Current());
@@ -9538,8 +9612,10 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
         const std::vector<std::wstring> selectedPaths = m_fileListView.GetSelectedPaths();
         const std::wstring              topPath       = m_fileListView.GetTopItemPath();
 
-        const bool tiles = (mode == FileListView::ViewMode::Tiles);
-        SortAndGroupEntries(m_result->entries, tiles ? m_fileListView.TilesPerRow() : 1);
+        // 平铺 / 小图标按格宽算一行几格，补占位；详细 / 列表一行一条。
+        const bool grid = (mode == FileListView::ViewMode::Tiles ||
+                           mode == FileListView::ViewMode::SmallIcon);
+        SortAndGroupEntries(m_result->entries, grid ? m_fileListView.TilesPerRow() : 1);
         m_fileListView.SetResult(CurrentResult());
 
         m_fileListView.SelectPaths(selectedPaths);
@@ -11106,8 +11182,10 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     const auto tEnter = std::chrono::steady_clock::now();
 
     {
-        const bool tiles = (DefaultViewModeForCurrentPath() == FileListView::ViewMode::Tiles);
-        SortAndGroupEntries(result->entries, tiles ? m_fileListView.TilesPerRow() : 1);
+        // 平铺 / 小图标按格宽算一行几格，补占位；详细 / 列表一行一条。
+        const bool grid = (m_viewMode == FileListView::ViewMode::Tiles ||
+                           m_viewMode == FileListView::ViewMode::SmallIcon);
+        SortAndGroupEntries(result->entries, grid ? m_fileListView.TilesPerRow() : 1);
     }
     const auto tSort = std::chrono::steady_clock::now();
     m_fileListView.SetSortState(m_sortColumn, m_sortAscending);

@@ -643,9 +643,10 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // ---- 分组依据（普通目录按类型/日期/首字母/大小分组）----
     bool IsGroupingPath() const;                          // 目录是否适合分组（普通磁盘目录，排除此电脑/包内/虚拟项；不看当前选没选分组）
     bool IsGroupingApplicable() const;                    // 当前分组是否真正生效：已选分组键 且 目录适合
-    static bool IsGroupingView(FileListView::ViewMode mode);  // 分组只在详细/列表/平铺三个视图生效
+    static bool IsGroupingView(FileListView::ViewMode mode);  // 分组只在详细/列表/小图标/平铺四个视图生效
     FileListView::ViewMode CurrentGroupingViewMode() const;  // 分组应采用的视图（旧视图值用默认视图兜底）
-    void ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow);  // 聚合：按组键插标题行（平铺补占位格）
+    void ApplyGrouping(std::vector<shell::ShellEntry>& entries, int perRow, bool blankRowAboveHeader);  // 聚合：按组键插标题行（平铺补占位格；详细/列表在标题上方插空行）
+    void RelayoutGroupingAfterResize();  // 窗口宽度变化：普通目录分组按新列数重排占位格
     void SetGroupByMode(core::GroupBy mode);              // 切换分组依据：持久化 + 重建分组并刷新
 
     // ---- 重命名 ----
@@ -790,6 +791,7 @@ private:
     // 普通磁盘目录默认详细信息），用户从「查看」菜单手动选过之后就一直用他选的。
     FileListView::ViewMode m_viewMode        = FileListView::ViewMode::Details;
     bool                   m_viewModeManual  = false;   // 用户是否手动指定过视图
+    FileListView::ViewMode m_baseGroupMode   = FileListView::ViewMode::Details;  // 最左组（详细/小图标/列表）离开前的具体视图：滚轮退回该组时恢复它，而不是统一落详细
 
     // ---- 子控件 ----
     FileListView m_fileListView;

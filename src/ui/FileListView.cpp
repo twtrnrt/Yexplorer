@@ -981,13 +981,14 @@ RECT FileListView::ComputeTileNameRect(HDC dc, const RECT& tileRect,
 
     const int nameWidth = tileRect.right - 6 - textLeft;
 
-    // 先按实际换行算出这段名字要占多高，再封顶到 3 行
+    // 先按实际换行算出这段名字要占多高，再封顶到 2 行
+    // DT_EDITCONTROL：像编辑框一样按字符折行，中文/长串文件名才能换行成两行
     RECT measure = { 0, 0, nameWidth, 0 };
     ::DrawTextW(dc, entry.name.c_str(), -1, &measure,
-                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+                DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_CALCRECT);
 
     int nameHeight = static_cast<int>(measure.bottom - measure.top);
-    const int maxNameHeight = lineHeight * 3;
+    const int maxNameHeight = lineHeight * 2;
 
     if (nameHeight > maxNameHeight)
     {
@@ -998,8 +999,11 @@ RECT FileListView::ComputeTileNameRect(HDC dc, const RECT& tileRect,
         nameHeight = lineHeight;
     }
 
-    // 文字块在格子里垂直居中
-    const int blockTop = tileRect.top + ((tileRect.bottom - tileRect.top) - nameHeight) / 2;
+    // 名字块下面还有一行副信息：把「名字 + 副信息」当成一个整体块垂直居中，
+    // 否则名字块单独居中、副信息再往下挂，整块视觉会偏下。
+    const int infoLineHeight = lineHeight - 3;
+    const int blockHeight    = nameHeight + 2 + infoLineHeight;
+    const int blockTop       = tileRect.top + ((tileRect.bottom - tileRect.top) - blockHeight) / 2;
 
     RECT nameRect = { textLeft, blockTop, textLeft + nameWidth, blockTop + nameHeight };
     return nameRect;
@@ -1020,7 +1024,7 @@ void FileListView::DrawTile(HDC dc, const RECT& tileRect, size_t index, bool sel
     // 和详情/列表/大图标视图（Explorer 主题的浅蓝 + 深色文字）完全两样。
     // 现在选中背景交给同一套主题去画，文字颜色也从主题里取，四种视图看起来一致。
     COLORREF nameColor = ::GetSysColor(COLOR_WINDOWTEXT);
-    COLORREF infoColor = RGB(96, 96, 96);
+    COLORREF infoColor = RGB(128, 128, 128);
 
     // 先看这一项要不要淡化。淡化和选中互不影响 —— 选中着也要变灰，
     // 这样"图标半透明"和"文字变灰"同时发生，不会出现图标淡了字还黑着：
@@ -1153,14 +1157,11 @@ void FileListView::DrawTile(HDC dc, const RECT& tileRect, size_t index, bool sel
 
     HGDIOBJ oldFont = ::SelectObject(dc, m_hFont);
 
-    // ---- 名字：最多 3 行自动换行，放不下就在第三行末尾用省略号收住 ----
+    // ---- 名字：最多两行，下面一行副信息（类型 / 大小 / 修改日期）----
     //
-    // 有容量信息的项（磁盘、网络盘）名字只占一行，把下面留给容量文字和进度条；
-    // 普通文件和文件夹没有那两行，整格高度都能用来放名字
-    // （格高 68，3 行大约 57，装得下）。
-    //
-    // 正在改名的这一行不画名字：控件在那个位置挂了一个编辑框，
-    // 我们再画一遍会和框里的文字叠在一起（平铺是自绘的，控件不知道那儿有字）。
+    // 有容量信息的项（磁盘、网络盘）名字只占一行，下面留给容量文字和进度条；
+    // 普通文件和文件夹：名字最多两行，名字下面一行灰色副信息。
+    // 正在改名的这一行不画名字：控件在那个位置挂了编辑框，重画会叠字。
     const bool hasDiskInfo = (entry.diskTotal > 0);
 
     if (static_cast<int>(index) != m_editingIndex)
@@ -1171,11 +1172,41 @@ void FileListView::DrawTile(HDC dc, const RECT& tileRect, size_t index, bool sel
 
         const DWORD nameFlags = hasDiskInfo
             ? (DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX)
-            : (DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+            : (DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        // 单行时 DrawText 从矩形顶部开始排版，这里这些矩形本身已经是算好的位置
         RECT drawRect = nameRect;
         ::DrawTextW(dc, entry.name.c_str(), -1, &drawRect, nameFlags);
+
+        // 普通文件 / 文件夹：名字下面一行灰色副信息；一行放不下时末尾先截时间
+        if (!hasDiskInfo)
+        {
+            TEXTMETRICW tm = {};
+            int lineHeight = 19;
+            if (::GetTextMetricsW(dc, &tm))
+            {
+                lineHeight = static_cast<int>(tm.tmHeight) + 2;
+            }
+            const int infoLineHeight = lineHeight - 3;
+
+            std::wstring infoText;
+            if (entry.isFolder)
+            {
+                // 文件夹大小留空：只显示类型和修改时间
+                infoText = L"文件夹 · " + format::FileTimeText(entry.modified);
+            }
+            else
+            {
+                infoText = format::TypeText(entry.fullPath, entry.isFolder)
+                         + L" · " + format::SizeText(entry.size, entry.isFolder)
+                         + L" · " + format::FileTimeText(entry.modified);
+            }
+
+            RECT infoRect = { nameRect.left, nameRect.bottom + 2,
+                              nameRect.right, nameRect.bottom + 2 + infoLineHeight };
+            ::SetTextColor(dc, infoColor);
+            ::DrawTextW(dc, infoText.c_str(), -1, &infoRect,
+                        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
     }
 
     // ---- 第二行 + 进度条：只有查得到容量时才画（网络盘、空光驱没有）----
@@ -3255,6 +3286,16 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
                     ::GetClientRect(m_hWnd, &clientRect);
                     rowRect.right = clientRect.right;
 
+                    // 行高按控件行距夹住：标题条目若被控件算得比一行高（小图标行距 28），
+                    // 不夹的话白底会往下盖到下一行图标，把下面图标遮掉一小半。
+                    const DWORD spacingH = static_cast<DWORD>(
+                        ::SendMessageW(m_hWnd, LVM_GETITEMSPACING, FALSE, 0));
+                    const int rowHeightH = static_cast<int>(HIWORD(spacingH));
+                    if (rowHeightH > 0 && (rowRect.bottom - rowRect.top) > rowHeightH)
+                    {
+                        rowRect.bottom = rowRect.top + rowHeightH;
+                    }
+
                     ::FillRect(customDraw->nmcd.hdc, &rowRect, ::GetSysColorBrush(COLOR_WINDOW));
 
                     HGDIOBJ oldFont  = ::SelectObject(customDraw->nmcd.hdc,
@@ -3264,10 +3305,28 @@ LRESULT FileListView::HandleNotify(LPARAM lParam)
 
                     rowRect.left += 6;   // 左边留一点缩进，看起来像小标题
 
+                    // 平铺：标题贴底、再上抬 8px；详细 / 列表贴顶；小图标贴顶偏上，下移 4px
+                    const bool tilesTitle  = (m_viewMode == ViewMode::Tiles);
+                    const bool smallTitle  = (m_viewMode == ViewMode::SmallIcon);
+                    DWORD titleFlags = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX;
+                    if (tilesTitle)
+                    {
+                        rowRect.bottom -= 8;
+                        titleFlags |= DT_BOTTOM;
+                    }
+                    else
+                    {
+                        titleFlags |= DT_TOP;
+                        if (smallTitle)
+                        {
+                            rowRect.top += 4;
+                        }
+                    }
+
                     ::DrawTextW(customDraw->nmcd.hdc,
                                 m_result->entries[index].name.c_str(), -1,
                                 &rowRect,
-                                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+                                titleFlags);
 
                     ::SetTextColor(customDraw->nmcd.hdc, oldColor);
                     ::SetBkMode(customDraw->nmcd.hdc, oldMode);
