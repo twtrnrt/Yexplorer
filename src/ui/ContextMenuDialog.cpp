@@ -1117,14 +1117,22 @@ void ContextMenuDialog::Commit()
                 {
                     pushOnce(oldToken);          // 回收站专属项：原位保底
                 }
+                else if (oldToken == L"sep")
+                {
+                    // 分隔线是位置占位符、可以有多根：按原骨架位置逐根保留，
+                    // 不参与 kept 匹配和按值去重，否则多根会被折叠成一根。
+                    rebuilt.push_back(oldToken);
+                }
                 else if (std::find(kept.begin(), kept.end(), oldToken) != kept.end())
                 {
                     pushOnce(oldToken);          // 普通内置项：勾选保留才留
                 }
             }
-            // 兜底：保留清单里有、但原骨架里没有的项，追加在后（正常不会走到）
+            // 兜底：保留清单里有、但原骨架里没有的项，追加在后（正常不会走到）；
+            // 分隔线跟随骨架，不在兜底里追加到末尾。
             for (const std::wstring& token : kept)
             {
+                if (token == L"sep") continue;
                 pushOnce(token);
             }
 
