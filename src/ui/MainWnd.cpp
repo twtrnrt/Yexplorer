@@ -2431,19 +2431,23 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
             m_hasSelfActionStamp  = true;
         }
 
-        size_t removed = 0;
+        // 先收集确实删掉的项，再一次性批量摘掉（控件只刷新一次，避免逐条摘行反复刷新）
+        std::vector<std::wstring> toRemove;
         for (const auto& path : job->sourcePaths)
         {
             // 只摘确实删掉的项；个别失败 / 跳过的项留在列表里，不按原清单整体摘除
             if (itemDone(path))
             {
-                m_fileListView.RemoveItemByPath(path);
-                ++removed;
+                toRemove.push_back(path);
             }
         }
+        const size_t removed = toRemove.size();
+        m_fileListView.RemoveItemsByPaths(toRemove);
         const auto tRmDone = std::chrono::steady_clock::now();
         Logger::Info(L"删除后局部移除 " + std::to_wstring(removed) + L"/" +
                      std::to_wstring(job->sourcePaths.size()) + L" 行（未重扫目录）");
+        // 打摘行分段耗时（查找 / 搬移 / 刷新）并清零，定位大批量删除卡在哪一段
+        m_fileListView.ReportRemoveTiming();
         UpdateTitle();
         UpdateStatusBar();
 
@@ -2466,6 +2470,7 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
         {
             std::wstring currentDirectory = m_history.Current();
 
+            std::vector<std::wstring> toMoveRemove;
             for (const auto& path : job->sourcePaths)
             {
                 // 只摘确实搬走的项；没搬走的源项保留在列表里可重试
@@ -2474,7 +2479,7 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 std::wstring parent = NavigationHistory::ParentPath(path);
                 if (_wcsicmp(parent.c_str(), currentDirectory.c_str()) == 0)
                 {
-                    m_fileListView.RemoveItemByPath(path);
+                    toMoveRemove.push_back(path);
                 }
 
                 // 源目录若在别的标签开着：文件已被搬走，那份旧缓存一并清掉。
@@ -2484,6 +2489,11 @@ void MainWindow::OnOperationDone(HRESULT hr, int jobId)
                 InvalidateOtherTabCaches(parent);
             }
 
+            // 一次性批量摘掉搬走的项，控件只刷新一次
+            m_fileListView.RemoveItemsByPaths(toMoveRemove);
+
+            // 清掉移动摘行累计的分段计时（与删除摘行共用同一套统计）
+            m_fileListView.ReportRemoveTiming();
             UpdateTitle();
             UpdateStatusBar();
         }

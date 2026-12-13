@@ -262,6 +262,12 @@ public:
     // 局部删掉一项（删文件之后用，不用重新扫整个目录）
     bool RemoveItemByPath(const std::wstring& fullPath);
 
+    // 批量摘掉一批项：一次性过滤出保留项，控件只刷新一次（替代逐条摘行反复刷新）。
+    void RemoveItemsByPaths(const std::vector<std::wstring>& paths);
+
+    // 摘行分段耗时排查：把本次批量删除累计的查找 / 搬移 / 刷新耗时打到日志并清零。
+    void ReportRemoveTiming();
+
     // 开始原地改名（F2）
     void BeginRenameSelected();
 
@@ -443,4 +449,13 @@ private:
     long long                 m_iconIndexCalls = 0;
     long long                 m_iconIndexTotalMs = 0;
     long long                 m_iconIndexMaxMs = 0;
+
+    // 摘行（局部删除）分段累计耗时，定位大批量删除卡顿落在哪一段：
+    //   m_removeFindMs   全表按路径查找耗时
+    //   m_removeEraseMs  vector erase 搬移条目耗时
+    //   m_removeRefreshMs 控件刷新（计数 + 重绘）耗时
+    long long                 m_removeFindMs = 0;
+    long long                 m_removeEraseMs = 0;
+    long long                 m_removeRefreshMs = 0;
+    int                       m_removeCount = 0;
 };

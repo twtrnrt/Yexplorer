@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cwctype>   // towlower
 #include <unordered_map>   // 角标补齐时按路径找行号
+#include <unordered_set>   // 批量摘行时记录待删路径
 
 #pragma comment(lib, "uxtheme.lib")
 
@@ -2254,20 +2255,126 @@ bool FileListView::RemoveItemByPath(const std::wstring& fullPath)
 
     auto& entries = m_result->entries;
 
+    // 分段计时：查找路径 / erase 搬移 / 控件刷新分开累计，定位大批量删除卡在哪一段。
+    const auto tFind0 = std::chrono::steady_clock::now();
+    size_t found = entries.size();
     for (size_t i = 0; i < entries.size(); ++i)
     {
         if (_wcsicmp(entries[i].fullPath.c_str(), fullPath.c_str()) == 0)
         {
-            entries.erase(entries.begin() + static_cast<ptrdiff_t>(i));
-
-            ListView_SetItemCountEx(m_hWnd, static_cast<int>(entries.size()),
-                                    LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
-            ::InvalidateRect(m_hWnd, nullptr, FALSE);
-            return true;
+            found = i;
+            break;
         }
     }
+    const auto tFind1 = std::chrono::steady_clock::now();
 
-    return false;
+    if (found == entries.size())
+    {
+        return false;   // 这一项已不在列表里：不搬移、不刷新
+    }
+
+    entries.erase(entries.begin() + static_cast<ptrdiff_t>(found));
+    const auto tErase1 = std::chrono::steady_clock::now();
+
+    ListView_SetItemCountEx(m_hWnd, static_cast<int>(entries.size()),
+                            LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    ::InvalidateRect(m_hWnd, nullptr, FALSE);
+    const auto tRefresh1 = std::chrono::steady_clock::now();
+
+    m_removeFindMs    += std::chrono::duration_cast<std::chrono::milliseconds>(tFind1 - tFind0).count();
+    m_removeEraseMs   += std::chrono::duration_cast<std::chrono::milliseconds>(tErase1 - tFind1).count();
+    m_removeRefreshMs += std::chrono::duration_cast<std::chrono::milliseconds>(tRefresh1 - tErase1).count();
+    ++m_removeCount;
+
+    return true;
+}
+
+// 批量摘掉一批项：先把要保留的条目一次性过滤出来，替换整张表，控件只刷新一次。
+// 替代原来逐条 RemoveItemByPath（每删一项都刷一次控件，大批量时刷新次数等于项数）。
+void FileListView::RemoveItemsByPaths(const std::vector<std::wstring>& paths)
+{
+    if (m_result == nullptr || m_hWnd == nullptr)
+    {
+        return;
+    }
+    if (paths.empty())
+    {
+        return;
+    }
+
+    // 待删路径集合：key 转小写，和原来 _wcsicmp 忽略大小写口径一致。
+    std::unordered_set<std::wstring> toRemove;
+    toRemove.reserve(paths.size());
+    for (const auto& path : paths)
+    {
+        if (path.empty())
+        {
+            continue;
+        }
+        std::wstring lowered = path;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+        toRemove.insert(std::move(lowered));
+    }
+    if (toRemove.empty())
+    {
+        return;
+    }
+
+    const size_t beforeCount = m_result->entries.size();
+
+    // 分段计时：过滤定位（建表 + 单次遍历）/ 替换搬移 / 控件刷新各计一段。
+    const auto tFind0 = std::chrono::steady_clock::now();
+    std::vector<shell::ShellEntry> kept;
+    kept.reserve(beforeCount);
+    for (auto& entry : m_result->entries)
+    {
+        if (entry.fullPath.empty())
+        {
+            kept.push_back(std::move(entry));
+            continue;
+        }
+        std::wstring lowered = entry.fullPath;
+        ::_wcslwr_s(lowered.data(), lowered.size() + 1);
+        if (toRemove.count(lowered))
+        {
+            continue;   // 这项要摘掉
+        }
+        kept.push_back(std::move(entry));
+    }
+    const auto tFilter1 = std::chrono::steady_clock::now();
+
+    m_result->entries = std::move(kept);
+    const auto tMove1 = std::chrono::steady_clock::now();
+
+    ListView_SetItemCountEx(m_hWnd, static_cast<int>(m_result->entries.size()),
+                            LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    ::InvalidateRect(m_hWnd, nullptr, FALSE);
+    const auto tRefresh1 = std::chrono::steady_clock::now();
+
+    // 实际摘掉的条数 = 过滤前条数 - 保留条数（待删表里可能有已不在列表的项）。
+    m_removeCount += static_cast<int>(beforeCount - m_result->entries.size());
+    m_removeFindMs    += std::chrono::duration_cast<std::chrono::milliseconds>(tFilter1 - tFind0).count();
+    m_removeEraseMs   += std::chrono::duration_cast<std::chrono::milliseconds>(tMove1 - tFilter1).count();
+    m_removeRefreshMs += std::chrono::duration_cast<std::chrono::milliseconds>(tRefresh1 - tMove1).count();
+}
+
+// 把本次批量摘行累计的分段耗时打到日志，并清零，供下一批重新统计。
+void FileListView::ReportRemoveTiming()
+{
+    if (m_removeCount == 0)
+    {
+        return;
+    }
+
+    Logger::Info(L"[摘行分段] 项数=" + std::to_wstring(m_removeCount) +
+                 L" 查找=" + std::to_wstring(m_removeFindMs) + L"ms" +
+                 L" 搬移=" + std::to_wstring(m_removeEraseMs) + L"ms" +
+                 L" 刷新=" + std::to_wstring(m_removeRefreshMs) + L"ms");
+
+    m_removeCount = 0;
+    m_removeFindMs = 0;
+    m_removeEraseMs = 0;
+    m_removeRefreshMs = 0;
 }
 
 // ============================================================================
