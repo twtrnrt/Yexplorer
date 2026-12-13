@@ -1553,9 +1553,12 @@ void FileListView::MergeResult(std::shared_ptr<shell::EnumerateResult> result)
         ++common;
     }
 
-    // 一行都没变：连重绘都不需要
+    // 一行都没变：连重绘都不需要。
+    // 但对象必须对齐到这份最新结果：否则列表还攥着旧对象，主窗口计数读的是新对象，
+    // 后续删除摘行只改列表那份，状态栏 / 标题计数就停在旧值（两份数据分离）。
     if (common == oldEntries.size() && common == newEntries.size())
     {
+        m_result = result;
         return;
     }
 
