@@ -101,6 +101,23 @@ void TestNamespacePath()
     ExpectPath(L"");
 }
 
+// ---- 盘符 / UNC 绝对路径：末段无点当目录，末段有点走命令/文档 ----
+void TestAbsolutePath()
+{
+    // 盘根 / 共享根：末段为空，当目录放行
+    ExpectPath(L"W:\\");
+    ExpectPath(L"\\\\server\\share\\");
+
+    // 末段看不出扩展名（不含点）：当目录放行，不做主线程属性探测
+    ExpectPath(L"D:\\tools\\report");
+    ExpectPath(L"\\\\server\\share\\dir");
+
+    // 末段含点：文件 / 程序，走原有命令路线复核
+    ExpectCommand(L"D:\\docs\\a.pdf", L"D:\\docs\\a.pdf");
+    ExpectCommand(L"D:\\tools\\x.exe", L"D:\\tools\\x.exe");
+    ExpectCommand(L"\\\\server\\share\\dir\\file.pdf", L"\\\\server\\share\\dir\\file.pdf");
+}
+
 // ---- 命令 ----
 void TestCommand()
 {
@@ -132,6 +149,7 @@ int main()
     TestUrlAutoComplete();
     TestAmbiguous();
     TestNamespacePath();
+    TestAbsolutePath();
     TestCommand();
     TestNotDomain();
 

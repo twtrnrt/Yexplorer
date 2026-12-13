@@ -230,6 +230,29 @@ bool IsNamespacePath(const std::wstring& text)
     return false;
 }
 
+// 是不是盘符绝对路径（C:\…）或 UNC 路径（\\服务器\…）。
+bool IsAbsolutePathLike(const std::wstring& s)
+{
+    const bool driveAbsolute = s.size() >= 2 && s[1] == L':' &&
+        ((s[0] >= L'A' && s[0] <= L'Z') ||
+         (s[0] >= L'a' && s[0] <= L'z'));
+    const bool uncAbsolute = s.size() >= 2 &&
+        s[0] == L'\\' && s[1] == L'\\';
+    return driveAbsolute || uncAbsolute;
+}
+
+// 取最后一个路径分隔符（\ 或 /）之后的末段（目录名 / 文件名）；
+// 没有分隔符时返回整条。盘根 W:\ 的末段为空串。
+std::wstring LastSegment(const std::wstring& s)
+{
+    const size_t pos = s.find_last_of(L"\\/");
+    if (pos == std::wstring::npos)
+    {
+        return s;
+    }
+    return s.substr(pos + 1);
+}
+
 // ---------------------------------------------------------------------------
 // 命令行拆分：首段为程序，其余为参数；支持双引号包裹带空格的路径
 // ---------------------------------------------------------------------------
@@ -367,7 +390,21 @@ Result Parse(const std::wstring& input)
         return out;
     }
 
-    // 3. 其余按命令行拆成 程序 + 参数；文件存在性留给主窗复核
+    // 3. 盘符 / UNC 绝对路径：末段看不出扩展名（不含点）就直接当目录枚举，
+    //    不在主线程做磁盘属性探测，避免首次进入掉线网络盘时主线程被 SMB 超时卡住；
+    //    末段含点的仍按命令 / 文档交主窗复核存在性、类型。
+    if (IsAbsolutePathLike(out.raw))
+    {
+        const std::wstring segment = LastSegment(out.raw);
+        if (segment.find(L'.') == std::wstring::npos)
+        {
+            out.kind = Kind::Path;
+            return out;
+        }
+        // 末段含点：落到下面的命令拆分，走原有复核路线。
+    }
+
+    // 4. 其余按命令行拆成 程序 + 参数；文件存在性留给主窗复核
     const SplitCommand cmd = SplitCommandLine(out.raw);
     if (cmd.program.empty())
     {
