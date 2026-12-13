@@ -107,6 +107,11 @@ static const UINT     kDropSwitchDelayMs    = 300;
 static const UINT_PTR kStatusHintTimerId    = 4;
 static const UINT     kStatusHintDelayMs    = 2500;
 
+// 目录加载慢提示：枚举起线程后挂 1 秒单次定时器，到点仍未出结果就弹通用加载横条；
+// 结果落地（含失败 / 空结果）时撤定时器。
+static const UINT_PTR kLoadingHintTimerId  = 5;
+static const UINT     kLoadingHintDelayMs   = 1000;
+
 // ----------------------------------------------------------------------------
 // Ctrl+滚轮切档位：链条 16px 组 → 平铺 → 大图标(48) → 96 → 128 → 256，到顶 / 到底停住不循环。
 // 0 = 小图标 / 列表 / 详细信息这一组；1 = 平铺；2 = 大图标(48)；3/4/5 = 96/128/256 三档。
@@ -442,6 +447,15 @@ MainWindow::~MainWindow()
     {
         m_enumThread.join();
     }
+    // A1：转入后台收尾的旧枚举线程在这里统一 join 兜底，避免线程还访问已销毁成员。
+    for (auto& t : m_bgEnumThreads)
+    {
+        if (t.joinable())
+        {
+            t.join();
+        }
+    }
+    m_bgEnumThreads.clear();
 
     // 等所有后台文件作业收尾（大文件正在复制时会等它结束，或者用户在进度框点了取消）
     {
@@ -1413,6 +1427,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                         case StatusStripKind::Restore:         back = RGB(214, 240, 240); textColor = RGB(0, 110, 110); break;
                         case StatusStripKind::EmptyBin:        back = RGB(252, 229, 229); textColor = RGB(178, 34, 34); break;
                         case StatusStripKind::ReadingBin:      back = RGB(248, 218, 218); textColor = RGB(160, 24, 24); break;
+                        case StatusStripKind::Loading:          back = RGB(234, 239, 245); textColor = RGB(74, 90, 116); break;
                     }
 
                     HBRUSH backBrush = ::CreateSolidBrush(back);
@@ -2086,6 +2101,19 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             UpdateStatusBar();
             return 0;
         }
+        if (wParam == kLoadingHintTimerId)
+        {
+            ::KillTimer(m_hWnd, kLoadingHintTimerId);
+
+            // 1 秒到点仍在枚举：弹通用加载横条。回收站若已被拦操作，让位给回收站那条
+            // 提醒（m_binHintShowing），不叠两条；枚举已完成则不弹。
+            if (m_enumInFlight && !m_binHintShowing)
+            {
+                m_loadingHintShowing = true;
+                RefreshStatusStrip();
+            }
+            return 0;
+        }
         break;
 
     // --------------------------------------------------------------
@@ -2115,11 +2143,21 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         UnregisterShellNotify();    // 反注册回收站 Shell 变动通知
         m_watcher.Stop();          // 停掉目录监视，否则线程会一直等在那里
         ::KillTimer(m_hWnd, kFolderChangeTimerId);
+        ::KillTimer(m_hWnd, kLoadingHintTimerId);
         m_enumToken.Cancel();
         if (m_enumThread.joinable())
         {
             m_enumThread.join();
         }
+        // A1：转入后台收尾的旧枚举线程在这里 join 兜底。
+        for (auto& t : m_bgEnumThreads)
+        {
+            if (t.joinable())
+            {
+                t.join();
+            }
+        }
+        m_bgEnumThreads.clear();
         ::PostQuitMessage(0);
         return 0;
 
@@ -4900,9 +4938,15 @@ void MainWindow::ApplyAddressBar(const std::wstring& path)
 void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
 {
     m_enumToken.Cancel();
+    // 先撤掉上一轮的慢加载定时器：缓存复用分支不起线程，不能让残留定时器到点误弹。
+    ::KillTimer(m_hWnd, kLoadingHintTimerId);
+
+    // A1：切目录不再死等上一轮枚举线程。旧线程若还在跑（典型：掉线盘卡在系统
+    // API 十几秒，中途掐不断），移入后台收尾列表自然跑完；新枚举马上起，界面不被
+    // 堵住。迟到结果靠世代号作废，盖不到新目录。析构 / 关窗时统一 join 兜底。
     if (m_enumThread.joinable())
     {
-        m_enumThread.join();
+        m_bgEnumThreads.emplace_back(std::move(m_enumThread));
     }
 
     // 作废旧一批后台容量任务：旧任务查到的结果回来时批次号对不上，直接丢弃，
@@ -4920,6 +4964,7 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     m_enumToken.Reset();
     m_snapshotAligning = false;
     m_binHintShowing   = false;   // 新一轮枚举开始：清掉上一轮的拦截提示横条
+    m_loadingHintShowing = false; // 新一轮枚举开始：清掉上一轮的慢加载提示横条
 
     // 回收站这次要在重新枚举：置「读取中」标志，状态栏据此显示「正在读取…」。
     // 打开回收站、按 F5、外部改动触发的自动刷新，走的都是这里，用户要求这些
@@ -5057,6 +5102,11 @@ void MainWindow::StartEnumeration(const std::wstring& path, bool pushHistory)
     }
 
     UpdateNavigationState();
+
+    // 挂 1 秒单次慢加载提示定时器：到点枚举还没落地就弹通用加载横条。缓存复用分支
+    // 不起线程，走不到这里；结果落地（含失败 / 空结果）时在 OnEnumerationDone 撤掉。
+    ::KillTimer(m_hWnd, kLoadingHintTimerId);
+    ::SetTimer(m_hWnd, kLoadingHintTimerId, kLoadingHintDelayMs, nullptr);
 
     HWND hwnd = m_hWnd;
 
@@ -6472,11 +6522,18 @@ std::vector<MainWindow::StatusStripItem> MainWindow::CollectStatusStripItems()
         items.push_back({ StatusStripKind::EmptyBin, L"正在清空回收站…" });
     }
 
-    // 回收站加载提示横条：只在用户尝试被拦操作后弹出，没操作不弹。
+    // 加载提示横条（两者互斥，不叠两条）：
+    // · 回收站被拦过操作 → 回收站专属提醒；
+    // · 否则枚举超 1 秒未落地 → 通用「目录正在加载，请稍候…」。
     if (m_binHintShowing)
     {
         items.push_back({ StatusStripKind::ReadingBin,
                           L"回收站项目越多加载越慢，请等待加载完成再进行操作！" });
+    }
+    else if (m_loadingHintShowing)
+    {
+        items.push_back({ StatusStripKind::Loading,
+                          L"目录正在加载，请稍候…" });
     }
 
     return items;
@@ -11073,7 +11130,9 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
     // 结果槽没东西可贴（罕见）：先把「正在读取」退掉再走，别把提示卡在那儿。
     if (result == nullptr)
     {
-        m_binHintShowing = false;
+        m_binHintShowing    = false;
+        m_loadingHintShowing = false;
+        ::KillTimer(m_hWnd, kLoadingHintTimerId);
         UpdateStatusBar();
         RefreshStatusStrip();
         return;
@@ -11149,7 +11208,9 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
         }
         UpdateNavigationState();
         m_snapshotAligning = false;
-        m_binHintShowing   = false;
+        m_binHintShowing    = false;
+        m_loadingHintShowing = false;
+        ::KillTimer(m_hWnd, kLoadingHintTimerId);
         RefreshStatusStrip();
 
         m_pendingPushHistory = false;
@@ -11365,7 +11426,9 @@ void MainWindow::OnEnumerationDone(unsigned long long batch)
 
     UpdateNavigationState();
     m_snapshotAligning = false;   // 兜底快照已被最新结果替换，状态栏恢复显示项数
-    m_binHintShowing   = false;   // 读取结束：清掉拦截提示横条
+    m_binHintShowing    = false;  // 读取结束：清掉拦截提示横条
+    m_loadingHintShowing = false;
+    ::KillTimer(m_hWnd, kLoadingHintTimerId);
     UpdateStatusBar();
     // 读取结束：刷掉回收站读取中提示横条（UpdateStatusBar 不重绘横条区域）。
     RefreshStatusStrip();

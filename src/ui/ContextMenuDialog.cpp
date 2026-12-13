@@ -1085,6 +1085,53 @@ void ContextMenuDialog::Commit()
         builtins.insert(properties, L"actions");
     }
 
+    // 回收站专属项（还原 / 清空回收站 / 还原所有项目）不进普通目录配置清单，
+    // 重建内置清单时只收界面勾选行，会把这三项剔掉，之后回收站右键不再显示。
+    // 这里以原顺序清单为骨架：回收站专属项按原位置保底保留，普通内置项仍按勾选去留。
+    {
+        const auto existingIt = m_layout.scenes.find(sceneKey);
+        if (existingIt != m_layout.scenes.end())
+        {
+            // 本次界面勾选后保留下来的内置项（去重）
+            std::vector<std::wstring> kept;
+            for (const std::wstring& token : builtins)
+            {
+                if (std::find(kept.begin(), kept.end(), token) == kept.end())
+                {
+                    kept.push_back(token);
+                }
+            }
+
+            std::vector<std::wstring> rebuilt;
+            auto pushOnce = [&rebuilt](const std::wstring& token)
+            {
+                if (std::find(rebuilt.begin(), rebuilt.end(), token) == rebuilt.end())
+                {
+                    rebuilt.push_back(token);
+                }
+            };
+
+            for (const std::wstring& oldToken : existingIt->second)
+            {
+                if (IsRecycleBinBuiltin(oldToken))
+                {
+                    pushOnce(oldToken);          // 回收站专属项：原位保底
+                }
+                else if (std::find(kept.begin(), kept.end(), oldToken) != kept.end())
+                {
+                    pushOnce(oldToken);          // 普通内置项：勾选保留才留
+                }
+            }
+            // 兜底：保留清单里有、但原骨架里没有的项，追加在后（正常不会走到）
+            for (const std::wstring& token : kept)
+            {
+                pushOnce(token);
+            }
+
+            builtins = std::move(rebuilt);
+        }
+    }
+
     m_layout.scenes[sceneKey] = std::move(builtins);
     m_layout.thirdParty[sceneKey] = std::move(third);
     m_layout.actions = std::move(actions);

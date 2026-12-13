@@ -340,7 +340,8 @@ private:
         DeletePermanent, // 永久删除 —— 红
         Restore,         // 回收站还原 —— 青
         EmptyBin,        // 清空回收站 —— 红
-        ReadingBin       // 回收站读取中 —— 蓝灰（加载提示横条）
+        ReadingBin,      // 回收站读取中 —— 浅红（被拦操作后的提醒横条）
+        Loading          // 目录加载中 —— 蓝灰（超 1 秒未出结果的等待提示横条）
     };
 
     // 一条作业横条：类别（定颜色）+ 居中文案。
@@ -978,6 +979,9 @@ private:
 
     // ---- 后台枚举状态 ----
     std::thread                                  m_enumThread;
+    // 上一轮没跑完、转入后台收尾的枚举线程（掉线盘会卡十几秒，切目录不再死等）。
+    // 新线程起之前先把旧线程移到这里；析构 / 关窗时统一 join 兜底。
+    std::vector<std::thread>                     m_bgEnumThreads;
     core::CancellationToken                      m_enumToken;
     std::mutex                                   m_resultMutex;
     std::shared_ptr<shell::EnumerateResult>      m_result;
@@ -1067,6 +1071,9 @@ private:
     // 回收站加载中被拦过一次：提示横条只在用户尝试被拦操作后弹出，没操作不弹；
     // 新一轮枚举开始 / 本次枚举结束时清掉。
     bool                                         m_binHintShowing = false;
+    // 通用加载提示：枚举超过 1 秒仍未落地时弹出「目录正在加载，请稍候…」。
+    // 回收站被拦时让位给 m_binHintShowing 那条；新一轮枚举开始 / 本次枚举结束清掉。
+    bool                                         m_loadingHintShowing = false;
     RECT                                         m_statusStripRect = {};
 
     // 取消标志用 shared_ptr 交给后台线程：窗口关闭/析构时线程可能还在跑，
