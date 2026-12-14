@@ -467,15 +467,19 @@ bool IconCache::Initialize()
 
     // 磁盘成品缓存：exe/lnk 这类"必须读文件"的图标，第一次挖出来后存成小图，
     // 以后直接读小图，不再碰源文件（资源管理器不卡就是靠这一层）
+    //
+    // 预算 256MB：96/128/256 档改成逐文件后，一张 256 图标约 263KB、128 约 66KB，
+    // 32MB 根本放不下一个正常目录。（超预算时按"最后使用"从旧到新清）
     m_diskCache = std::make_unique<IconDiskCache>();
-    if (!m_diskCache->Initialize(L"icons", 32LL * 1024 * 1024))
+    if (!m_diskCache->Initialize(L"icons", 256LL * 1024 * 1024))
     {
         m_diskCache.reset();    // 建不出目录就退回"不缓存"，功能不受影响
     }
 
-    // 缩略图磁盘成品缓存：单独 thumbs 目录、200MB 预算（位图比图标大，分账算）
+    // 缩略图磁盘成品缓存：单独 thumbs 目录（按扩展名分一级子目录），
+    // 预算 512MB —— 缩略图比图标大，且现在各档都按文件存。
     m_thumbDiskCache = std::make_unique<IconDiskCache>();
-    if (!m_thumbDiskCache->Initialize(L"thumbs", 200LL * 1024 * 1024))
+    if (!m_thumbDiskCache->Initialize(L"thumbs", 512LL * 1024 * 1024))
     {
         m_thumbDiskCache.reset();
     }
@@ -533,6 +537,451 @@ bool IconCache::IsEmbeddedIconExtension(const std::wstring& name)
         }
     }
     return false;
+}
+
+// ============================================================================
+// 扩展名分组：这个后缀的图该「逐文件」还是「按扩展名共享一张」
+//
+// 判据只有「实际取到的图」，不看注册表声明：
+//   ① 该后缀有文件成功出过缩略图        → 逐文件（最硬证据）
+//   ② 该后缀的逐文件图标出现两种不同像素 → 逐文件（图标随内容变，cdr 就是这种）
+//   ③ 连取 3 个样本像素完全一样          → 共享一张（pdf/txt 就是这种）
+// Unknown 期间前 3 个样本按逐文件处理，边显示边取样。
+// 结论落在 %LOCALAPPDATA%\FileExplorer\iconclass.txt，纯文本，人能读也能手改。
+// ============================================================================
+
+std::wstring IconCache::ClassFilePath()
+{
+    PWSTR base = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base)) && base != nullptr)
+    {
+        dir = base;
+        ::CoTaskMemFree(base);
+    }
+    if (dir.empty())
+    {
+        return L"";
+    }
+    dir += L"\\FileExplorer";
+    ::CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\iconclass.txt";
+}
+
+unsigned long long IconCache::HashPixels(const std::vector<BYTE>& pixels)
+{
+    // FNV-1a 64：够快、够散，只用来比"两张图是不是同一张"，不参与路劲计算
+    unsigned long long hash = 14695981039346656037ULL;
+    for (BYTE value : pixels)
+    {
+        hash ^= static_cast<unsigned long long>(value);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+void IconCache::LoadClassesIfNeeded()
+{
+    // 调用方必须已持 m_extClassMutex
+    if (m_extClassesLoaded)
+    {
+        return;
+    }
+    m_extClassesLoaded = true;   // 读失败也只读一次，避免每次进来都碰磁盘
+
+    const std::wstring file = ClassFilePath();
+    if (file.empty())
+    {
+        return;
+    }
+
+    HANDLE handle = ::CreateFileW(file.c_str(), GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return;   // 首次运行还没有这个文件，正常
+    }
+
+    LARGE_INTEGER size = {};
+    std::string bytes;
+    if (::GetFileSizeEx(handle, &size) && size.QuadPart > 0 && size.QuadPart < (1LL << 20))
+    {
+        bytes.resize(static_cast<size_t>(size.QuadPart));
+        DWORD read = 0;
+        if (!::ReadFile(handle, &bytes[0], static_cast<DWORD>(bytes.size()), &read, nullptr))
+        {
+            bytes.clear();
+        }
+        else
+        {
+            bytes.resize(read);
+        }
+    }
+    ::CloseHandle(handle);
+
+    if (bytes.empty())
+    {
+        return;
+    }
+
+    // UTF-8（记事本手改后也是这个编码）；带不带 BOM 都认
+    if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
+        static_cast<unsigned char>(bytes[1]) == 0xBB && static_cast<unsigned char>(bytes[2]) == 0xBF)
+    {
+        bytes.erase(0, 3);
+    }
+    int wideLength = ::MultiByteToWideChar(CP_UTF8, 0, bytes.c_str(),
+                                           static_cast<int>(bytes.size()), nullptr, 0);
+    if (wideLength <= 0)
+    {
+        return;
+    }
+    std::wstring text(static_cast<size_t>(wideLength), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, bytes.c_str(), static_cast<int>(bytes.size()),
+                          &text[0], wideLength);
+
+    size_t start = 0;
+    while (start < text.size())
+    {
+        size_t end = text.find(L'\n', start);
+        if (end == std::wstring::npos)
+        {
+            end = text.size();
+        }
+        std::wstring line = text.substr(start, end - start);
+        start = end + 1;
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ' || line.back() == L'\t'))
+        {
+            line.pop_back();
+        }
+        if (line.empty() || line[0] == L'#')
+        {
+            continue;
+        }
+
+        // 扩展名|组|关联程序|样本数|不同数|时间
+        std::vector<std::wstring> fields;
+        size_t pos = 0;
+        while (true)
+        {
+            size_t bar = line.find(L'|', pos);
+            fields.push_back(line.substr(pos, (bar == std::wstring::npos) ? std::wstring::npos
+                                                                          : bar - pos));
+            if (bar == std::wstring::npos)
+            {
+                break;
+            }
+            pos = bar + 1;
+        }
+        if (fields.size() < 2)
+        {
+            continue;
+        }
+
+        std::wstring extension = fields[0];
+        for (auto& ch : extension)
+        {
+            ch = static_cast<wchar_t>(::towlower(ch));
+        }
+        if (extension.empty() || extension[0] != L'.')
+        {
+            continue;
+        }
+
+        ExtClassEntry entry;
+        if (fields[1] == L"A" || fields[1] == L"a")
+        {
+            entry.cls = ExtIconClass::PerFile;
+        }
+        else if (fields[1] == L"B" || fields[1] == L"b")
+        {
+            entry.cls = ExtIconClass::Shared;
+        }
+        else
+        {
+            continue;   // 组写错（比如手改漏了）就当没判定，交回自动
+        }
+        entry.progId = (fields.size() > 2) ? fields[2] : L"-";
+        // 已经有人拍过板，样本数记满，不再自动翻案
+        entry.samples  = 3;
+        entry.distinct = (entry.cls == ExtIconClass::PerFile) ? 2 : 1;
+
+        m_extClasses[extension] = entry;
+    }
+}
+
+void IconCache::SaveClasses()
+{
+    // 调用方必须已持 m_extClassMutex
+    const std::wstring file = ClassFilePath();
+    if (file.empty())
+    {
+        return;
+    }
+
+    std::wstring text =
+        L"# Yexplorer 扩展名分组判定（可以直接手改）\r\n"
+        L"# 格式：扩展名|组|关联程序|样本数|不同数|更新时间\r\n"
+        L"# 组：A=逐文件取图（能出内容图，或图标随文件内容变），B=按扩展名共享一张\r\n"
+        L"# 改完保存，重启程序或按 F5 刷新即可生效；关联程序写 - 表示不管换什么程序都按这里判\r\n";
+
+    SYSTEMTIME now = {};
+    ::GetLocalTime(&now);
+    wchar_t timeText[32] = {};
+    ::swprintf_s(timeText, L"%04d-%02d-%02d %02d:%02d", now.wYear, now.wMonth, now.wDay,
+                 now.wHour, now.wMinute);
+
+    for (const auto& item : m_extClasses)
+    {
+        if (item.second.cls == ExtIconClass::Unknown)
+        {
+            continue;   // 还没定论的不写，留待下次继续自动判
+        }
+        text += item.first;
+        text += (item.second.cls == ExtIconClass::PerFile) ? L"|A|" : L"|B|";
+        text += item.second.progId.empty() ? L"-" : item.second.progId;
+        text += L"|" + std::to_wstring(item.second.samples);
+        text += L"|" + std::to_wstring(item.second.distinct);
+        text += L"|";
+        text += timeText;
+        text += L"\r\n";
+    }
+
+    const int byteLength = ::WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                                                 static_cast<int>(text.size()),
+                                                 nullptr, 0, nullptr, nullptr);
+    if (byteLength <= 0)
+    {
+        return;
+    }
+    std::string bytes(static_cast<size_t>(byteLength), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                          &bytes[0], byteLength, nullptr, nullptr);
+
+    HANDLE handle = ::CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return;
+    }
+    DWORD written = 0;
+    ::WriteFile(handle, bytes.c_str(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    ::CloseHandle(handle);
+}
+
+void IconCache::RecordIconSample(const std::wstring& extension, unsigned long long pixelHash)
+{
+    if (extension.empty())
+    {
+        return;
+    }
+
+    ExtIconClass before = ExtIconClass::Unknown;
+    ExtIconClass after  = ExtIconClass::Unknown;
+    int samples  = 0;
+    int distinct = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_extClassMutex);
+        LoadClassesIfNeeded();
+
+        // 图片永远逐文件，不用攒样本
+        if (IsThumbnailableExtension(extension))
+        {
+            return;
+        }
+        ExtClassEntry& entry = m_extClasses[extension];
+        if (entry.cls == ExtIconClass::PerFile)
+        {
+            return;   // 已经是逐文件，再攒样本没意义
+        }
+
+        before = entry.cls;
+        if (entry.samples == 0)
+        {
+            entry.firstHash = pixelHash;
+            entry.distinct  = 1;
+        }
+        else if (pixelHash != entry.firstHash)
+        {
+            entry.distinct++;   // 出现不一样的图 → 说明图标跟文件内容有关
+        }
+        entry.samples++;
+
+        if (entry.distinct >= 2)
+        {
+            entry.cls = ExtIconClass::PerFile;
+        }
+        else if (entry.samples >= 3 && entry.cls == ExtIconClass::Unknown)
+        {
+            entry.cls = ExtIconClass::Shared;
+        }
+        after    = entry.cls;
+        samples  = entry.samples;
+        distinct = entry.distinct;
+
+        if (after != before)
+        {
+            SaveClasses();
+        }
+    }
+
+    if (after != before)
+    {
+        Logger::Info(L"[扩展名判定] " + extension + L" 图标样本=" + std::to_wstring(samples) +
+                     L" 不同=" + std::to_wstring(distinct) +
+                     (after == ExtIconClass::PerFile ? L" → A组（逐文件）" : L" → B组（统一图标）"));
+    }
+}
+
+void IconCache::RecordIconFailure(const std::wstring& extension)
+{
+    if (extension.empty())
+    {
+        return;
+    }
+
+    bool flipped = false;
+    int fails = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_extClassMutex);
+        LoadClassesIfNeeded();
+        if (IsThumbnailableExtension(extension))
+        {
+            return;
+        }
+        ExtClassEntry& entry = m_extClasses[extension];
+        if (entry.cls != ExtIconClass::Unknown)
+        {
+            return;   // 已经有结论，失败不再影响判定
+        }
+        entry.fails++;
+        fails = entry.fails;
+        // 一个样本都没成功、又连失败 3 次：这后缀就是取不到逐文件的图，收手走共享，
+        // 免得整个目录毎个文件都白跑一次。
+        if (entry.samples == 0 && entry.fails >= 3)
+        {
+            entry.cls = ExtIconClass::Shared;
+            flipped   = true;
+            SaveClasses();
+        }
+    }
+
+    if (flipped)
+    {
+        Logger::Info(L"[扩展名判定] " + extension + L" 图标样本=0 失败=" + std::to_wstring(fails) +
+                     L" → B组（统一图标）");
+    }
+}
+
+void IconCache::RecordThumbnailSuccess(const std::wstring& extension)
+{
+    if (extension.empty())
+    {
+        return;
+    }
+
+    bool changed = false;
+    int samples = 0, distinct = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_extClassMutex);
+        LoadClassesIfNeeded();
+        if (IsThumbnailableExtension(extension))
+        {
+            return;
+        }
+        ExtClassEntry& entry = m_extClasses[extension];
+        changed = (entry.cls != ExtIconClass::PerFile);
+        entry.cls         = ExtIconClass::PerFile;   // 真出过内容图，最硬证据
+        entry.thumbnailOk = true;
+        entry.samples     = entry.samples > 3 ? entry.samples : 3;
+        entry.distinct    = entry.distinct > 2 ? entry.distinct : 2;
+        samples  = entry.samples;
+        distinct = entry.distinct;
+        if (changed)
+        {
+            SaveClasses();
+        }
+    }
+
+    if (changed)
+    {
+        Logger::Info(L"[扩展名判定] " + extension + L" 缩略图成功=1 图标样本=" +
+                     std::to_wstring(samples) + L" 不同=" + std::to_wstring(distinct) +
+                     L" → A组（逐文件）");
+    }
+}
+
+IconCache::ExtIconClass IconCache::ClassOf(const std::wstring& name)
+{
+    const std::wstring extension = ExtractExtension(name);
+    if (extension.empty())
+    {
+        return ExtIconClass::Shared;
+    }
+    if (IsThumbnailableExtension(extension))
+    {
+        return ExtIconClass::PerFile;
+    }
+
+    // ProgId 要在锁外取：AssociationProgId 自己有一张内存表，只在界面线程用
+    const std::wstring progId = AssociationProgId(name);
+
+    std::lock_guard<std::mutex> lock(m_extClassMutex);
+    LoadClassesIfNeeded();
+
+    ExtClassEntry& entry = m_extClasses[extension];
+    // 关联程序写 - 表示"不管换什么程序都按这里的判定"；否则换了程序就重新攒证据
+    if (entry.progId.empty())
+    {
+        entry.progId = progId;
+    }
+    else if (entry.progId != L"-" && entry.progId != progId)
+    {
+        entry = ExtClassEntry{};
+        entry.progId = progId;
+    }
+    return entry.cls;
+}
+
+bool IconCache::WantsPerFileImage(const std::wstring& name)
+{
+    const std::wstring extension = ExtractExtension(name);
+    if (extension.empty())
+    {
+        return false;
+    }
+    if (IsThumbnailableExtension(extension))
+    {
+        return true;   // 图片永远逐文件
+    }
+
+    const std::wstring progId = AssociationProgId(name);
+
+    std::lock_guard<std::mutex> lock(m_extClassMutex);
+    LoadClassesIfNeeded();
+
+    ExtClassEntry& entry = m_extClasses[extension];
+    if (entry.progId.empty())
+    {
+        entry.progId = progId;
+    }
+    else if (entry.progId != L"-" && entry.progId != progId)
+    {
+        entry = ExtClassEntry{};
+        entry.progId = progId;
+    }
+
+    if (entry.cls == ExtIconClass::PerFile)
+    {
+        return true;
+    }
+    if (entry.cls == ExtIconClass::Shared)
+    {
+        return false;
+    }
+    // 还没定论：只给前 3 个文件机会，攒够样本仍判不出就按共享走，不再白跑
+    return entry.samples < 3;
 }
 
 // 各档位图标边长（像素）。新增档位时在这里补一行即可。
@@ -833,7 +1282,9 @@ std::wstring IconCache::BuildExtKey(const std::wstring& extension, IconSize size
     std::wstring key = L"ext|";
     key += Lowercase(extension);
     key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
-    key += L"|v3";
+    // v4：共享键不再落"失败"记录（v3 那批把坏文件/大文件的失败固化成了整个后缀的白纸），
+    // 版本号一升，旧目录自然不再命中。
+    key += L"|v4";
     key += L"|a=";
     key += assocProgId.empty() ? L"-" : Lowercase(assocProgId);
     return key;
@@ -1162,16 +1613,24 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
     }
 
     // 3. 磁盘缓存：读一个几 KB 的小文件，几十微秒，可以直接在界面线程做
-    const int diskIndex = LoadIconFromDisk(key, size);
-    if (diskIndex >= 0)
+    //
+    // 关联程序解析不出来（键里 a=-）时不落盘：这种键不会随"换默认程序"失效，
+    // 存下去就会"换了程序图标还是旧的"。内嵌图标类（exe/lnk）的图来自文件本身，
+    // 与关联程序无关，照旧落盘。
+    const bool stableKey = IsEmbeddedIconExtension(normalized) || !assocProgId.empty();
+    if (stableKey)
     {
-        m_diskIndexCache[key] = diskIndex;
-        return diskIndex;
-    }
-    if (diskIndex == -2)
-    {
-        m_diskNegativeKeys.insert(key);
-        return 0;
+        const int diskIndex = LoadIconFromDisk(key, size);
+        if (diskIndex >= 0)
+        {
+            m_diskIndexCache[key] = diskIndex;
+            return diskIndex;
+        }
+        if (diskIndex == -2)
+        {
+            m_diskNegativeKeys.insert(key);
+            return 0;
+        }
     }
 
     // 4. 都没有 → 交给后台（同一个 key 不重复排队；队列上限 512，超了也不影响正确性）
@@ -1186,6 +1645,7 @@ int IconCache::GetIconIndexAsync(const std::wstring& path, unsigned long long fi
             task.key  = key;
             task.path = normalized;
             task.size = size;
+            task.noDisk = !stableKey;
             m_taskQueue.push_back(std::move(task));
         }
     }
@@ -1231,16 +1691,23 @@ int IconCache::GetExtraExtensionIconAsync(const std::wstring& name,
     }
 
     // 3. 磁盘缓存：按扩展名落盘的那一份，读一个几 KB 小文件，界面线程直接做
-    const int diskIndex = LoadIconFromDisk(key, size);
-    if (diskIndex >= 0)
+    //
+    // 关联程序解析不出来（键里 a=-）时不落盘：这种键不会随"换默认程序"失效，
+    // 存下去就会出现"换了程序图标还是旧的"，只能本次运行内临时用。
+    const bool stableKey = !assocProgId.empty();
+    if (stableKey)
     {
-        m_extraExtIndexCache[key] = diskIndex;
-        return diskIndex;
-    }
-    if (diskIndex == -2)
-    {
-        m_diskNegativeKeys.insert(key);
-        return 0;
+        const int diskIndex = LoadIconFromDisk(key, size);
+        if (diskIndex >= 0)
+        {
+            m_extraExtIndexCache[key] = diskIndex;
+            return diskIndex;
+        }
+        if (diskIndex == -2)
+        {
+            m_diskNegativeKeys.insert(key);
+            return 0;
+        }
     }
 
     // 4. 都没有 → 入队后台。代表路径只用于工厂提取，不进 key；同一扩展名同一档位只排一次。
@@ -1256,6 +1723,7 @@ int IconCache::GetExtraExtensionIconAsync(const std::wstring& name,
             task.path         = representativePath;
             task.size         = size;
             task.extShared    = true;
+            task.noDisk       = !stableKey;
             m_taskQueue.push_back(std::move(task));
         }
     }
@@ -1860,6 +2328,43 @@ void IconCache::WorkerMain()
         m_extractCount.fetch_add(1);
         m_extractTotalMs.fetch_add(elapsedMs);
 
+        // 扩展名能力取样：这一张图是"真内容图"还是"统一图标"，靠实际结果判断，
+        // 不靠注册表声明。取样只发生在 48 及以上的图标，以及所有缩略图。
+        if (extracted && !task.path.empty())
+        {
+            const std::wstring sampleExt = ExtractExtension(task.path);
+            if (!sampleExt.empty() && sampleExt[0] == L'.')
+            {
+                if (task.isThumbnail)
+                {
+                    // 真出过缩略图 → 这个后缀就是"能出内容图"的铁证
+                    RecordThumbnailSuccess(sampleExt);
+                }
+                else if (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
+                         task.size == IconSize::Extra128 || task.size == IconSize::Extra256)
+                {
+                    if (!IsEmbeddedIconExtension(task.path))
+                    {
+                        RecordIconSample(sampleExt, HashPixels(pixels));
+                    }
+                }
+            }
+        }
+        else if (!extracted && !task.isThumbnail && !task.path.empty())
+        {
+            // 取图失败也要记一笔：整个后缀一个样本都没成功、连失败几次就该收手，
+            // 不能让它把每个文件都拖去白跑一遍。
+            if (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
+                task.size == IconSize::Extra128 || task.size == IconSize::Extra256)
+            {
+                const std::wstring failExt = ExtractExtension(task.path);
+                if (!failExt.empty() && failExt[0] == L'.' && !IsEmbeddedIconExtension(task.path))
+                {
+                    RecordIconFailure(failExt);
+                }
+            }
+        }
+
         // 顺手落盘（后台线程写，不占界面）：图标存 icons 缓存，缩略图存 thumbs 缓存。
         // noDisk（虚拟命名空间项）没有大小/修改时间身份，只存内存，不写磁盘。
         IconDiskCache*       cache = task.isThumbnail ? m_thumbDiskCache.get() : m_diskCache.get();
@@ -1869,6 +2374,7 @@ void IconCache::WorkerMain()
         if (cache != nullptr && !task.noDisk)
         {
             IconDiskCache::Entry entry;
+            bool save = true;
             if (extracted)
             {
                 entry.width  = width;
@@ -1877,9 +2383,15 @@ void IconCache::WorkerMain()
             }
             else
             {
+                // 扩展名共享键绝不落"失败"：一个坏文件就能把整个后缀永久拖成白纸。
+                // 失败只允许记在文件级（file| / thumb| 键，各自带路径）。
                 entry.negative = true;
+                save = !task.extShared;
             }
-            cache->Save(kind, task.key, entry);
+            if (save)
+            {
+                cache->Save(kind, task.key, entry);
+            }
         }
 
         // 交给界面线程去塞图像列表（GDI/图像列表只在界面线程碰）
@@ -1944,6 +2456,16 @@ bool IconCache::ConsumeReadyIcons()
             {
                 m_thumbNegativeKeys.insert(item.key);
             }
+            else if (item.extShared)
+            {
+                // 扩展名共享键的失败：只在本进程里计次数，试够 3 次才停，
+                // 而且永远不落盘——不能让一个坏文件把整个后缀拖成白纸。
+                const int misses = ++m_extKeyFailCount[item.key];
+                if (misses >= 3)
+                {
+                    m_diskNegativeKeys.insert(item.key);
+                }
+            }
             else
             {
                 m_diskNegativeKeys.insert(item.key);
@@ -1980,6 +2502,7 @@ bool IconCache::ConsumeReadyIcons()
                 if (item.extShared)
                 {
                     m_extraExtIndexCache[item.key] = index;
+                    m_extKeyFailCount.erase(item.key);   // 成功后清零，失败计数不再累计
                 }
                 else
                 {

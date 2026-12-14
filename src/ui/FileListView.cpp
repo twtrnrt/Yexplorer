@@ -819,12 +819,20 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
                           iconSize == shell::IconCache::IconSize::Extra128 ||
                           iconSize == shell::IconCache::IconSize::Extra256);
 
-    // 缩略图分流：开关开、非文件夹、无 PIDL、位图格式 → 先走缩略图管线。
+    // 缩略图分流：开关开、非文件夹、无 PIDL、这个后缀"值得逐文件" → 先试一次缩略图。
     //   >=0  缓存/后台已取到，直接用；
-    //   -1   排队中，先用全透明占位顶住，后台取到后重画这一行；
-    //    0   确定取不到，落到下面的普通图标管线。
-    if (core::Settings::Instance().ShowThumbnails() && !entry.isFolder &&
-        entry.pidl.empty() && shell::IconCache::IsThumbnailable(iconName))
+    //   -1   排队中：16/32 档用全透明占位顶住（图到货只重画这一行）；
+    //        48 及以上不留空白，落下面的图标管线先用图标顶住，到货再换成自己的图；
+    //    0   确定取不到，落下面的图标管线。
+    //
+    // 「值得逐文件」由 IconCache::WantsPerFileImage 判定：
+    //   图片永远逐文件；cdr 这类靠"实际取到的图"判成逐文件；
+    //   pdf/txt 这类取到 3 个样本都一模一样 → 判成共享，不再白跑。
+    const bool bigIcon = (iconSize == shell::IconCache::IconSize::Large || isExtra);
+    const bool perFileImage = !entry.isFolder && entry.pidl.empty() && !NeedsOwnIcon(iconName) &&
+                              m_iconCache->WantsPerFileImage(iconName);
+    if (core::Settings::Instance().ShowThumbnails() && perFileImage &&
+        (shell::IconCache::IsThumbnailable(iconName) || bigIcon))
     {
         const int thumbIndex = m_iconCache->GetThumbnailIndexAsync(
             entry.fullPath, entry.size, entry.modified, iconSize);
@@ -832,7 +840,7 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
         {
             return thumbIndex;
         }
-        if (thumbIndex == -1)
+        if (thumbIndex == -1 && !bigIcon)
         {
             return m_iconCache->PlaceholderIndex(iconSize);
         }
@@ -862,10 +870,26 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             {
                 if (!entry.isFolder && !NeedsOwnIcon(iconName))
                 {
-                    // 普通关联类（pdf/docx/zip…）大档：按扩展名共享一张图标；
-                    // fullPath 仅作后台提取的代表路径，不进缓存键。
-                    asyncIndex = m_iconCache->GetExtraExtensionIconAsync(
-                        iconName, entry.fullPath, iconSize);
+                    // 大档口径：
+                    //   判成「逐文件」的后缀（图片、cdr 这类）→ 按真实路径取这个文件自己的图，
+                    //     每个文件各是各的，绝不共用一张；
+                    //   判成「共享」的后缀（pdf/txt/docx…）→ 按扩展名共享一张，省磁盘省查询。
+                    if (perFileImage)
+                    {
+                        asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
+                                                                    entry.modified, iconSize);
+                    }
+                    if (asyncIndex <= 0)
+                    {
+                        // 自己那张取不到 / 还在后台 → 先用该扩展名的统一图标顶住格子，
+                        // 后台取到自己的图会重画这一行。
+                        const int extIndex = m_iconCache->GetExtraExtensionIconAsync(
+                            iconName, entry.fullPath, iconSize);
+                        if (extIndex >= 0)
+                        {
+                            asyncIndex = extIndex;
+                        }
+                    }
                 }
                 else
                 {
@@ -935,7 +959,23 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
         }
         else
         {
-            iconIndex = m_iconCache->GetIconIndex(entry.name, false, iconSize);
+            // 48 档（大图标视图）：判成「逐文件」的后缀先按真实路径取这个文件自己的图，
+            // 取不到 / 还在后台就先给按扩展名的统一图标，取到后重画这一行。
+            // 16/32 档不参与：列表视图要的是快，直接按扩展名出图标。
+            if (iconSize == shell::IconCache::IconSize::Large && perFileImage &&
+                shell::IsFileSystemPath(entry.fullPath))
+            {
+                const int ownIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
+                                                                    entry.modified, iconSize);
+                if (ownIndex >= 0)
+                {
+                    iconIndex = ownIndex;
+                }
+            }
+            if (iconIndex <= 0)
+            {
+                iconIndex = m_iconCache->GetIconIndex(entry.name, false, iconSize);
+            }
         }
     }
 

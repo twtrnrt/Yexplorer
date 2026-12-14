@@ -347,7 +347,9 @@ std::wstring IconDiskCache::FilePath(Kind kind, const std::wstring& key) const
     // 其余钥匙：先按类型收进各自一级目录，再对 key 做 64 位哈希两级分桶。
     //   file| → icons\file\<两位>\<哈希>.icn
     //   ns|   → icons\ns\<两位>\<哈希>.icn
-    //   thumb| 落在独立的 thumbs 根目录，不分类型子目录，维持根下两位哈希。
+    //   thumb| → thumbs\<扩展名>\<两位>\<哈希>.icn
+    //     缩略图按扩展名分一级目录：同一后缀的图集中在一个文件夹里，
+    //     要清某个后缀（比如 cdr）的缩略图，直接删 thumbs\cdr 整个目录就行。
     std::wstring group;
     if (key.compare(0, 5, L"file|") == 0)
     {
@@ -363,6 +365,29 @@ std::wstring IconDiskCache::FilePath(Kind kind, const std::wstring& key) const
     ::swprintf_s(hex, L"%016llx", hash);
 
     std::wstring name(hex);
+
+    // 缩略图：从钥匙里把路径抠出来，取它的扩展名当目录名（不带点号）。
+    // 路径里不会有 '|'（Windows 文件名禁用该字符），所以按第一个 '|' 截断即可。
+    if (key.compare(0, 6, L"thumb|") == 0)
+    {
+        const size_t bar = key.find(L'|', 6);
+        const std::wstring pathPart = key.substr(6, (bar == std::wstring::npos) ? std::wstring::npos
+                                                                               : bar - 6);
+        std::wstring thumbExt;
+        const size_t dot   = pathPart.find_last_of(L'.');
+        const size_t slash = pathPart.find_last_of(L"\\/");
+        if (dot != std::wstring::npos && dot + 1 < pathPart.size() &&
+            (slash == std::wstring::npos || dot > slash))
+        {
+            thumbExt = SanitizeSegment(pathPart.substr(dot + 1));
+        }
+        if (thumbExt.empty())
+        {
+            thumbExt = L"_noext";   // 没有扩展名的文件单独归一类，别散在根目录
+        }
+        return m_root + L"\\" + thumbExt + L"\\" + name.substr(0, 2) + L"\\" + name + L".icn";
+    }
+
     const std::wstring base = group.empty() ? m_root : m_root + L"\\" + group;
     return base + L"\\" + name.substr(0, 2) + L"\\" + name + L".icn";
 }

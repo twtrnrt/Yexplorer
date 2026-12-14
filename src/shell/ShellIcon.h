@@ -213,6 +213,38 @@ public:
     // 纯扩展名判定，零磁盘查询；后续加格式只扩 ShellIcon.cpp 里的表。
     static bool IsThumbnailable(const std::wstring& name);
 
+    // ----------------------------------------------------------------------
+    // 扩展名分组：这个后缀的图该「逐文件」还是「按扩展名共享一张」
+    //
+    // 为什么不查注册表、不维护清单：声明不等于事实。
+    //   装了 WPS 的机器上 .pdf 注册了「预览处理器」但没注册缩略图处理器；
+    //   装了 CorelDRAW 的机器上 .cdr 的图标是按文件内容画的，每个文件都不一样。
+    // 这两种情况在注册表层面看起来一样，靠声明判断必然判错。
+    //
+    // 所以这里的判据只有「实际取到的图」：
+    //   ① 该后缀有文件成功出过缩略图  → 逐文件（最硬的证据）
+    //   ② 该后缀的逐文件图标出现两种不同像素 → 逐文件（图标随内容变）
+    //   ③ 连取 3 个样本像素完全一样 → 共享一张
+    // 判定结果落在 %LOCALAPPDATA%\FileExplorer\iconclass.txt，一行一个后缀，可手改。
+    // ----------------------------------------------------------------------
+    enum class ExtIconClass
+    {
+        Unknown,   // 还没攒够证据：前 3 个样本按逐文件处理，边显示边取样
+        PerFile,   // 逐文件（能出内容图，或图标随内容变）
+        Shared     // 按扩展名共享一张
+    };
+
+    // 这个文件当前该走哪条路（UI 线程调用；内部会解析关联 ProgId）
+    ExtIconClass ClassOf(const std::wstring& name);
+
+    // 这个文件当前要不要「逐文件」取图：
+    //   图片永远 true；判成 PerFile 的 true；判成 Shared 的 false；
+    //   Unknown 时前 3 个样本 true（样本够了仍失败就转 Shared，不再白跑）。
+    bool WantsPerFileImage(const std::wstring& name);
+
+    // 判定文件路径（%LOCALAPPDATA%\FileExplorer\iconclass.txt），供诊断/清理用
+    static std::wstring ClassFilePath();
+
     // 图标是否内嵌在文件自身（exe/lnk/ico/scr/cpl/url/msi/appref-ms），不依赖扩展名关联程序。
     // 这类图标不进「按关联程序」的缓存键；判断表只此一份，列表分流与图标缓存共用。
     static bool IsEmbeddedIconExtension(const std::wstring& name);
@@ -299,6 +331,38 @@ private:
     void EnsureWorkerStarted();
     void StopWorker();
     void WorkerMain();
+
+    // ---- 扩展名分组（见 public 里 ExtIconClass 的说明）----
+
+    // 一条扩展名的分组记录。samples/distinct/firstHash 只在本次运行里累积，
+    // 落盘只落最终判定（cls + progId），这样手改文件就能直接覆盖结论。
+    struct ExtClassEntry
+    {
+        ExtIconClass       cls      = ExtIconClass::Unknown;
+        std::wstring       progId;                       // 判定时该后缀的关联程序
+        int                samples  = 0;                 // 成功取到的图标样本数
+        int                fails    = 0;                 // 提取失败的次数（一个都没成功时用来收手）
+        int                distinct = 0;                 // 出现过几种不同像素
+        unsigned long long firstHash = 0;                // 第一个样本的像素哈希
+        bool               thumbnailOk = false;          // 是否成功出过缩略图
+    };
+
+    // 后台线程调用：记一个图标样本（像素哈希）进来，够证据就改判定
+    void RecordIconSample(const std::wstring& extension, unsigned long long pixelHash);
+
+    // 后台线程调用：这个后缀又有一个文件取图失败了。
+    // 一个样本都没成功过、连续失败 3 次 → 收手，按共享走（别让整个目录反复白跑）。
+    void RecordIconFailure(const std::wstring& extension);
+
+    // 后台线程调用：该后缀成功出过一张缩略图 —— 最强的证据，直接判逐文件
+    void RecordThumbnailSuccess(const std::wstring& extension);
+
+    // 判定表：读一次（懒加载）、有结论变化时整体重写
+    void LoadClassesIfNeeded();
+    void SaveClasses();
+
+    // 取像素哈希（后台线程用，纯计算）
+    static unsigned long long HashPixels(const std::vector<BYTE>& pixels);
 
     // 在后台线程里真正去系统取图标，并转成 32 位像素
     bool ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
@@ -390,12 +454,22 @@ private:
     // 刷新目录时整体清空重读；换默认程序后配合新缓存键让旧图标缓存自然失效。
     std::unordered_map<std::wstring, std::wstring> m_assocProgIdCache;
 
+    // 扩展名分组表（后台线程写、界面线程读，都要持锁）
+    std::unordered_map<std::wstring, ExtClassEntry> m_extClasses;
+    std::mutex                                      m_extClassMutex;
+    bool                                            m_extClassesLoaded = false;
+    bool                                            m_extClassesDirty  = false;
+
     // 磁盘缓存：key（路径+大小+时间+边长）→ 图像列表索引
     // 这个索引是本进程追加进图像列表时拿到的，重启后失效，所以内存表只活在本次运行
     std::map<std::wstring, int>                m_diskIndexCache;
     // 大档按扩展名共享表：ext key → 自建列表槽位。和按路径的 m_diskIndexCache 分开存，
     // 同后缀所有文件共用一个槽位；索引同样只在本次运行有效。
     std::map<std::wstring, int>                m_extraExtIndexCache;
+
+    // 共享键的失败计数（只在本次运行内有效，永不落盘）：
+    // 试够 3 次才放弃，避免一个坏文件把整个后缀拖成白纸。
+    std::unordered_map<std::wstring, int>      m_extKeyFailCount;
     std::unordered_set<std::wstring>           m_diskNegativeKeys;    // 确认取不到的 key，不再重试
     std::unique_ptr<IconDiskCache>             m_diskCache;
 
