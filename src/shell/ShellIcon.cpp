@@ -898,6 +898,8 @@ void IconCache::RecordThumbnailSuccess(const std::wstring& extension)
         entry.distinct    = entry.distinct > 2 ? entry.distinct : 2;
         samples  = entry.samples;
         distinct = entry.distinct;
+        // 出过图就把失败账清零：以后个别文件失败不该把它整批掐掉
+        m_thumbFailCount.erase(extension);
         if (changed)
         {
             SaveClasses();
@@ -910,6 +912,51 @@ void IconCache::RecordThumbnailSuccess(const std::wstring& extension)
                      std::to_wstring(samples) + L" 不同=" + std::to_wstring(distinct) +
                      L" → A组（逐文件）");
     }
+}
+
+void IconCache::RecordThumbnailFailure(const std::wstring& extension)
+{
+    if (extension.empty())
+    {
+        return;
+    }
+
+    bool stopNow = false;
+    int fails = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_extClassMutex);
+        LoadClassesIfNeeded();
+        if (IsThumbnailableExtension(extension))
+        {
+            return;   // 图片本来就能出缩略图，个别失败不算数
+        }
+        ExtClassEntry& entry = m_extClasses[extension];
+        if (entry.cls == ExtIconClass::PerFile)
+        {
+            return;   // 已经证明能出图，个别文件失败不影响继续取
+        }
+        fails = ++m_thumbFailCount[extension];
+        stopNow = (fails == 3);
+    }
+
+    if (stopNow)
+    {
+        // 只在第 3 次那一下打一条，后面不再刷屏
+        Logger::Info(L"[扩展名判定] " + extension + L" 缩略图连续失败 " +
+                     std::to_wstring(fails) + L" 次 → 本次运行改为统一图标（重启后重试）");
+    }
+}
+
+bool IconCache::ThumbnailGivenUp(const std::wstring& extension)
+{
+    if (extension.empty())
+    {
+        return false;
+    }
+    // 只读 m_thumbFailCount，不碰判定表，不用去读盘
+    std::lock_guard<std::mutex> lock(m_extClassMutex);
+    auto it = m_thumbFailCount.find(extension);
+    return it != m_thumbFailCount.end() && it->second >= 3;
 }
 
 IconCache::ExtIconClass IconCache::ClassOf(const std::wstring& name)
@@ -980,8 +1027,15 @@ bool IconCache::WantsPerFileImage(const std::wstring& name)
     {
         return false;
     }
-    // 还没定论：只给前 3 个文件机会，攒够样本仍判不出就按共享走，不再白跑
-    return entry.samples < 3;
+    // 还没定论（既没成功出过缩略图，也没有别的证据）：
+    //   本次运行里这个后缀的缩略图已经连失败 3 次 → 别再白跑，按共享图标处理。
+    //   只看"本次运行的失败次数"，不落盘，重启后重新给机会。
+    auto fails = m_thumbFailCount.find(extension);
+    if (fails != m_thumbFailCount.end() && fails->second >= 3)
+    {
+        return false;
+    }
+    return true;
 }
 
 // 各档位图标边长（像素）。新增档位时在这里补一行即可。
@@ -2476,13 +2530,59 @@ void IconCache::WorkerMain()
             {
                 break;
             }
-            task = std::move(m_taskQueue.front());
-            m_taskQueue.pop_front();
+
+            // 图标任务优先，缩略图往后排。
+            //
+            // 为什么：缩略图是最贵的一类（要真去渲染文件内容，实测平均 50ms 上下），
+            // 一个目录几十个文件就是好几秒。文件夹 / exe / 快捷方式 / 扩展名类型图标
+            // 都是"便宜且用户第一眼就看"的，如果按先来后到排，它们会被一堆缩略图
+            // 堵在后面，表现就是"文件夹图标半天不出来"。
+            // 队列上限 512，线性找一遍的代价可以忽略。
+            auto iconTask = std::find_if(m_taskQueue.begin(), m_taskQueue.end(),
+                                         [](const IconTask& item) { return !item.isThumbnail; });
+            if (iconTask != m_taskQueue.end())
+            {
+                task = std::move(*iconTask);
+                m_taskQueue.erase(iconTask);
+            }
+            else
+            {
+                task = std::move(m_taskQueue.front());
+                m_taskQueue.pop_front();
+            }
         }
 
         std::vector<BYTE> pixels;
         int width  = 0;
         int height = 0;
+
+        // 出队之后再校一道：这个后缀在本次运行里已经放弃了，就别真去调工厂。
+        // 首次进目录时几十条缩略图任务是同一瞬间排的队，那时失败账还是 0，
+        // 若等它们一个个排到队头才发现"没处理器"，就会白跑几十次（实测 24 个 cdr
+        // 每个 50ms 上下，合计一秒多），文件夹 / 类型图标全被堵在后面。
+        if (task.isThumbnail && !task.path.empty() &&
+            ThumbnailGivenUp(ExtractExtension(task.path)))
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_readyMutex);
+                IconReady ready;
+                ready.key         = task.key;
+                ready.size        = task.size;
+                ready.negative    = true;
+                ready.isThumbnail = true;
+                ready.extShared   = task.extShared;
+                m_readyIcons.push_back(std::move(ready));
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_workerMutex);
+                m_pendingKeys.erase(task.key);
+            }
+            if (m_notifyWindow != nullptr)
+            {
+                ::PostMessageW(m_notifyWindow, kMessageIconReady, 0, 0);
+            }
+            continue;
+        }
 
         const auto extractStart = std::chrono::steady_clock::now();
         // 按任务类型分流：缩略图走位图接口，类型图标走"按后缀问系统"，其余走系统图标列表
@@ -2537,6 +2637,16 @@ void IconCache::WorkerMain()
                 {
                     RecordIconFailure(failExt);
                 }
+            }
+        }
+        else if (!extracted && task.isThumbnail && !task.path.empty())
+        {
+            // 缩略图失败：给这个后缀记一笔（本次运行够 3 次就不再为它排队，
+            // 免得没装处理器的机器上每次进目录都白跑一遍）
+            const std::wstring failExt = ExtractExtension(task.path);
+            if (!failExt.empty() && failExt[0] == L'.')
+            {
+                RecordThumbnailFailure(failExt);
             }
         }
 

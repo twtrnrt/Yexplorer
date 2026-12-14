@@ -874,25 +874,21 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             {
                 if (!entry.isFolder && !NeedsOwnIcon(iconName))
                 {
-                    // 大档口径：
-                    //   判成「逐文件」的后缀（图片、cdr 这类）→ 按真实路径取这个文件自己的图，
-                    //     每个文件各是各的，绝不共用一张；
-                    //   判成「共享」的后缀（pdf/txt/docx…）→ 按扩展名共享一张，省磁盘省查询。
-                    if (perFileImage)
+                    // 大档口径（2.61 定稿）：
+                    //   普通文件一律"先用该扩展名的类型图标顶住"，屏幕上立刻有东西；
+                    //   能不能逐文件看内容，全交给缩略图那条线去争取（缩略图本身就是
+                    //   按文件取的），到货后只重画这一行。
+                    //
+                    // 这里曾经加过一次"判成逐文件的后缀再按真实路径取一份逐文件图标"，
+                    // 结果是每个文件多排一条工厂任务（实测平均 58ms/次），把后台线程
+                    // 灌满，文件夹图标都被挤到后面排队——必须去掉。
+                    // 真正需要"逐文件图标"的只有 exe/lnk 这类图长在文件里的，走下面的
+                    // else 分支，不受影响。
+                    const int extIndex = m_iconCache->GetExtraExtensionIconAsync(
+                        iconName, entry.fullPath, iconSize);
+                    if (extIndex >= 0)
                     {
-                        asyncIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
-                                                                    entry.modified, iconSize);
-                    }
-                    if (asyncIndex <= 0)
-                    {
-                        // 自己那张取不到 / 还在后台 → 先用该扩展名的统一图标顶住格子，
-                        // 后台取到自己的图会重画这一行。
-                        const int extIndex = m_iconCache->GetExtraExtensionIconAsync(
-                            iconName, entry.fullPath, iconSize);
-                        if (extIndex >= 0)
-                        {
-                            asyncIndex = extIndex;
-                        }
+                        asyncIndex = extIndex;
                     }
                 }
                 else
@@ -963,23 +959,13 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
         }
         else
         {
-            // 48 档（大图标视图）：判成「逐文件」的后缀先按真实路径取这个文件自己的图，
-            // 取不到 / 还在后台就先给按扩展名的统一图标，取到后重画这一行。
-            // 16/32 档不参与：列表视图要的是快，直接按扩展名出图标。
-            if (iconSize == shell::IconCache::IconSize::Large && perFileImage &&
-                shell::IsFileSystemPath(entry.fullPath))
-            {
-                const int ownIndex = m_iconCache->GetIconIndexAsync(entry.fullPath, entry.size,
-                                                                    entry.modified, iconSize);
-                if (ownIndex >= 0)
-                {
-                    iconIndex = ownIndex;
-                }
-            }
-            if (iconIndex <= 0)
-            {
-                iconIndex = m_iconCache->GetIconIndex(entry.name, false, iconSize);
-            }
+            // 48 档（大图标视图）：一律用该扩展名的类型图标，零后台任务、零延迟。
+            // 能出内容图的后缀，缩略图会在上面那条线里按文件取到，到货后只重画这一行。
+            //
+            // 这里曾经加过"判成逐文件的后缀再按真实路径取一份自己的图标"，
+            // 每个文件多一条工厂任务（实测平均 58ms/次），后台线程被灌满，
+            // 文件夹图标跟着一起变慢——已去掉。exe/lnk 走上面的 NeedsOwnIcon 分支。
+            iconIndex = m_iconCache->GetIconIndex(entry.name, false, iconSize);
         }
     }
 

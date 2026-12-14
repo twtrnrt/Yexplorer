@@ -361,6 +361,17 @@ private:
     // 后台线程调用：该后缀成功出过一张缩略图 —— 最强的证据，直接判逐文件
     void RecordThumbnailSuccess(const std::wstring& extension);
 
+    // 后台线程调用：该后缀又有一个文件的缩略图没取到。
+    // 只在"这个后缀从来没成功出过缩略图"时累计；本次运行累计 3 次就暂停为它排队，
+    // 免得没装处理器的机器上每次进目录都把同一个后缀的每个文件白跑一遍。
+    // 只存内存、不落盘：重启程序自动重新给机会，换台有处理器的机器照样能出图。
+    void RecordThumbnailFailure(const std::wstring& extension);
+
+    // 后台线程调用：这个后缀在本次运行里是不是已经放弃取缩略图了。
+    // 用来在任务出队后、真去调工厂之前拦一道（首次进目录时整批任务同时排队，
+    // 排队那一刻失败账还是 0，等它们排到队头才发现没处理器，会白跑几十次）。
+    bool ThumbnailGivenUp(const std::wstring& extension);
+
     // 判定表：读一次（懒加载）、有结论变化时整体重写
     void LoadClassesIfNeeded();
     void SaveClasses();
@@ -480,6 +491,11 @@ private:
     // 共享键的失败计数（只在本次运行内有效，永不落盘）：
     // 试够 3 次才放弃，避免一个坏文件把整个后缀拖成白纸。
     std::unordered_map<std::wstring, int>      m_extKeyFailCount;
+
+    // 缩略图失败计数（按后缀，只在本次运行内有效，永不落盘）：
+    // 某后缀从来没成功出过缩略图、又连失败 3 次 → 本次运行不再为它排队，
+    // 免得没装处理器的机器上每次进目录都把每个文件白跑一遍。持 m_extClassMutex。
+    std::unordered_map<std::wstring, int>      m_thumbFailCount;
     std::unordered_set<std::wstring>           m_diskNegativeKeys;    // 确认取不到的 key，不再重试
     std::unique_ptr<IconDiskCache>             m_diskCache;
 
