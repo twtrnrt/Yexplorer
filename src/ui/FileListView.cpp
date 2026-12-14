@@ -807,6 +807,12 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
 
     // 图标尺寸跟着视图走：大图标/平铺要 48px 那套索引，其余用 16px 那套
     const auto iconSize = CurrentIconSize();
+    // 判断"按哪条路取图"必须看带扩展名的名字：
+    //   普通磁盘目录走快速通道（FindFirstFile）时，快捷方式的显示名按系统习惯剥掉了
+    //   .lnk / .url 后缀（列表里显示 "Listary"），光看 entry.name 会把快捷方式当成
+    //   "没有扩展名的文件"，于是既不算内嵌图标、也查不到扩展名，最后画成系统通用白纸。
+    //   真实路径始终带后缀，有路径就优先用它；只有拿不到路径的虚拟项才退回显示名。
+    const std::wstring iconName = entry.fullPath.empty() ? entry.name : entry.fullPath;
     int        iconIndex = 0;
     // 2.4 新增的 96/128/256 大档：系统没有对应现成列表，普通图标要交后台按尺寸提取
     const bool isExtra = (iconSize == shell::IconCache::IconSize::Extra96 ||
@@ -818,7 +824,7 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
     //   -1   排队中，先用全透明占位顶住，后台取到后重画这一行；
     //    0   确定取不到，落到下面的普通图标管线。
     if (core::Settings::Instance().ShowThumbnails() && !entry.isFolder &&
-        entry.pidl.empty() && shell::IconCache::IsThumbnailable(entry.name))
+        entry.pidl.empty() && shell::IconCache::IsThumbnailable(iconName))
     {
         const int thumbIndex = m_iconCache->GetThumbnailIndexAsync(
             entry.fullPath, entry.size, entry.modified, iconSize);
@@ -854,12 +860,12 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             int asyncIndex = 0;
             if (shell::IsFileSystemPath(entry.fullPath))
             {
-                if (!entry.isFolder && !NeedsOwnIcon(entry.name))
+                if (!entry.isFolder && !NeedsOwnIcon(iconName))
                 {
                     // 普通关联类（pdf/docx/zip…）大档：按扩展名共享一张图标；
                     // fullPath 仅作后台提取的代表路径，不进缓存键。
                     asyncIndex = m_iconCache->GetExtraExtensionIconAsync(
-                        entry.name, entry.fullPath, iconSize);
+                        iconName, entry.fullPath, iconSize);
                 }
                 else
                 {
@@ -909,7 +915,7 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
                 iconIndex = m_iconCache->GetIconIndex(entry.name, true, iconSize);
             }
         }
-        else if (NeedsOwnIcon(entry.name))
+        else if (NeedsOwnIcon(iconName))
         {
             // exe / lnk 这类必须读文件本身：交给后台取。
             // 先给一张全透明占位（保留图标位、不留假图案），后台取到后只重画这一行。
@@ -924,7 +930,7 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
             if (iconIndex <= 0)
             {
                 // 读不出图标（被占用、权限不足、没有图标资源）时退回按扩展名
-                iconIndex = m_iconCache->GetIconIndex(entry.name, false, iconSize);
+                iconIndex = m_iconCache->GetIconIndex(iconName, false, iconSize);
             }
         }
         else
