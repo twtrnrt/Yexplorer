@@ -1284,7 +1284,9 @@ std::wstring IconCache::BuildExtKey(const std::wstring& extension, IconSize size
     key += L"|" + std::to_wstring(side) + L"x" + std::to_wstring(side);
     // v4：共享键不再落"失败"记录（v3 那批把坏文件/大文件的失败固化成了整个后缀的白纸），
     // 版本号一升，旧目录自然不再命中。
-    key += L"|v4";
+    // v5：共享图标改成"按后缀取文件类型图标"（不再拿代表文件去问工厂，避免把某个文件的
+    // 缩略图当成整批的图标），旧 v4 条目的内容口径不同，一并作废重取。
+    key += L"|v5";
     key += L"|a=";
     key += assocProgId.empty() ? L"-" : Lowercase(assocProgId);
     return key;
@@ -1710,7 +1712,10 @@ int IconCache::GetExtraExtensionIconAsync(const std::wstring& name,
         }
     }
 
-    // 4. 都没有 → 入队后台。代表路径只用于工厂提取，不进 key；同一扩展名同一档位只排一次。
+    // 4. 都没有 → 入队后台。代表路径只用于取扩展名和"这个后缀能不能出图"，不进 key；
+    //    typeIcon=true 表示后台按"文件类型图标"取（cdr 绿色图标那一张），
+    //    不再拿代表文件本身去问工厂——否则 Corel 这类不认 ICONONLY 的处理器
+    //    会把某个文件的缩略图当成整批 cdr 的图标顶上来。
     EnsureWorkerStarted();
     {
         std::lock_guard<std::mutex> lock(m_workerMutex);
@@ -1723,6 +1728,7 @@ int IconCache::GetExtraExtensionIconAsync(const std::wstring& name,
             task.path         = representativePath;
             task.size         = size;
             task.extShared    = true;
+            task.typeIcon     = true;
             task.noDisk       = !stableKey;
             m_taskQueue.push_back(std::move(task));
         }
@@ -1967,6 +1973,166 @@ void IconCache::StopWorker()
     }
     m_workerSignal.notify_all();
     m_worker.join();
+}
+
+// ----------------------------------------------------------------------------
+// 把源图（BGRA）等比缩放到 side×side 透明画布并居中。
+//
+// 为什么要自己算插值、不直接 StretchBlt：
+//   GDI 的位置传输不保证处理 alpha 通道（本文件前面就因此踩过"黑底"坑）。
+//   这里先把颜色按 alpha 预乘，插值完再还原，透明边缘不会发黑也不会出现彩边。
+// ----------------------------------------------------------------------------
+namespace
+{
+    void ScaleBgraIntoCanvas(const std::vector<BYTE>& src, int srcW, int srcH, int side,
+                             std::vector<BYTE>& canvas)
+    {
+        canvas.assign(static_cast<size_t>(side) * static_cast<size_t>(side) * 4u, 0);
+        if (srcW <= 0 || srcH <= 0 ||
+            src.size() < static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 4u)
+        {
+            return;
+        }
+
+        // 等比缩放（只缩不放过头：放大也允许，48 的图标在 256 档本来就只能放大）
+        const double scale = std::min(static_cast<double>(side) / srcW,
+                                      static_cast<double>(side) / srcH);
+        const int dstW = std::max(1, static_cast<int>(srcW * scale + 0.5));
+        const int dstH = std::max(1, static_cast<int>(srcH * scale + 0.5));
+        const int offX = (side - dstW) / 2;
+        const int offY = (side - dstH) / 2;
+
+        for (int y = 0; y < dstH; ++y)
+        {
+            // 目标像素中心映射回源图坐标（-0.5 是像素中心对齐）
+            double sy = (y + 0.5) * srcH / dstH - 0.5;
+            if (sy < 0) { sy = 0; }
+            int y0 = static_cast<int>(sy);
+            if (y0 > srcH - 1) { y0 = srcH - 1; }
+            int y1 = (y0 + 1 < srcH) ? y0 + 1 : y0;
+            const double fy = sy - y0;
+
+            for (int x = 0; x < dstW; ++x)
+            {
+                double sx = (x + 0.5) * srcW / dstW - 0.5;
+                if (sx < 0) { sx = 0; }
+                int x0 = static_cast<int>(sx);
+                if (x0 > srcW - 1) { x0 = srcW - 1; }
+                int x1 = (x0 + 1 < srcW) ? x0 + 1 : x0;
+                const double fx = sx - x0;
+
+                double acc[4] = { 0, 0, 0, 0 };
+                const int xs[2] = { x0, x1 };
+                const int ys[2] = { y0, y1 };
+                const double wx[2] = { 1.0 - fx, fx };
+                const double wy[2] = { 1.0 - fy, fy };
+
+                for (int iy = 0; iy < 2; ++iy)
+                {
+                    for (int ix = 0; ix < 2; ++ix)
+                    {
+                        const size_t off =
+                            (static_cast<size_t>(ys[iy]) * srcW + xs[ix]) * 4u;
+                        const double a = src[off + 3] / 255.0;
+                        const double w = wx[ix] * wy[iy];
+                        // 预乘 alpha 后加权
+                        acc[0] += src[off + 0] * a * w;
+                        acc[1] += src[off + 1] * a * w;
+                        acc[2] += src[off + 2] * a * w;
+                        acc[3] += src[off + 3] * w;
+                    }
+                }
+
+                const size_t dst = (static_cast<size_t>(offY + y) * side + (offX + x)) * 4u;
+                const double outA = acc[3];
+                if (outA <= 0.5)
+                {
+                    continue;   // 全透明：保持画布上的 0
+                }
+                // 还原成直通 alpha
+                const double k = 255.0 / outA;
+                canvas[dst + 0] = static_cast<BYTE>(std::min(255.0, acc[0] * k + 0.5));
+                canvas[dst + 1] = static_cast<BYTE>(std::min(255.0, acc[1] * k + 0.5));
+                canvas[dst + 2] = static_cast<BYTE>(std::min(255.0, acc[2] * k + 0.5));
+                canvas[dst + 3] = static_cast<BYTE>(std::min(255.0, outA + 0.5));
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 「文件类型图标」：只按扩展名问系统，绝不打开代表文件。
+//
+// 为什么要单独一条路：
+//   大档（96/128/256）缩略图到货前得先用一张图顶住格子。以前是拿"代表文件"去问
+//   IShellItemImageFactory 要 ICONONLY，可有的处理器（Corel 就是）不认 ICONONLY，
+//   直接把那个文件的内容缩略图返回来——于是整个目录的 cdr 先统一显示成"某一个
+//   cdr 文件的缩略图"，再逐个变成自己的，观感很差。
+//   这里改成纯按扩展名取类型图标（cdr 绿色图标、pdf 的 PDF 图标），
+//   和 48 档"没缩略图时显示的图标"完全一致。
+// ----------------------------------------------------------------------------
+bool IconCache::ExtractTypeIcon(const IconTask& task, std::vector<BYTE>& pixels,
+                                int& width, int& height)
+{
+    if (task.path.empty())
+    {
+        return false;
+    }
+    const std::wstring extension = ExtractExtension(task.path);
+    if (extension.empty())
+    {
+        return false;
+    }
+
+    // 假文件名 + USEFILEATTRIBUTES：系统不会去访问这个文件，只按后缀查图标表
+    std::wstring fakeName = L"file";
+    fakeName += extension;
+
+    SHFILEINFOW fileInfo = {};
+    const DWORD_PTR result = ::SHGetFileInfoW(fakeName.c_str(), FILE_ATTRIBUTE_NORMAL, &fileInfo,
+                                              sizeof(fileInfo),
+                                              SHGFI_SYSICONINDEX | SHGFI_LARGEICON |
+                                              SHGFI_USEFILEATTRIBUTES);
+    if (result == 0)
+    {
+        return false;
+    }
+
+    // 系统各尺寸列表共用同一套图标编号，优先从 Jumbo（256）取原图，取不到退回 48
+    HICON icon = nullptr;
+    if (m_workerJumboList != nullptr)
+    {
+        if (FAILED(m_workerJumboList->GetIcon(fileInfo.iIcon, ILD_TRANSPARENT, &icon)))
+        {
+            icon = nullptr;
+        }
+    }
+    if (icon == nullptr && m_workerLargeList != nullptr)
+    {
+        if (FAILED(m_workerLargeList->GetIcon(fileInfo.iIcon, ILD_TRANSPARENT, &icon)))
+        {
+            icon = nullptr;
+        }
+    }
+    if (icon == nullptr)
+    {
+        return false;
+    }
+
+    std::vector<BYTE> srcPixels;
+    int srcW = 0, srcH = 0;
+    const bool ok = ExtractIconBits(icon, srcPixels, srcW, srcH);
+    ::DestroyIcon(icon);
+    if (!ok)
+    {
+        return false;
+    }
+
+    const int side = SideOf(task.size);
+    ScaleBgraIntoCanvas(srcPixels, srcW, srcH, side, pixels);
+    width  = side;
+    height = side;
+    return true;
 }
 
 bool IconCache::ExtractTaskIcon(const IconTask& task, std::vector<BYTE>& pixels,
@@ -2297,6 +2463,8 @@ void IconCache::WorkerMain()
     // 系统图像列表按线程各拿一份
     ::SHGetImageList(SHIL_SMALL, IID_IImageList, reinterpret_cast<void**>(&m_workerSmallList));
     ::SHGetImageList(SHIL_EXTRALARGE, IID_IImageList, reinterpret_cast<void**>(&m_workerLargeList));
+    // Jumbo（256）用来取"文件类型图标"的原图，拿不到不影响功能（会退回 48）
+    ::SHGetImageList(SHIL_JUMBO, IID_IImageList, reinterpret_cast<void**>(&m_workerJumboList));
 
     for (;;)
     {
@@ -2317,10 +2485,12 @@ void IconCache::WorkerMain()
         int height = 0;
 
         const auto extractStart = std::chrono::steady_clock::now();
-        // 按任务类型分流：缩略图走位图接口，图标走系统图标列表
-        const bool extracted = task.isThumbnail
-            ? ExtractTaskThumbnail(task, pixels, width, height)
-            : ExtractTaskIcon(task, pixels, width, height);
+        // 按任务类型分流：缩略图走位图接口，类型图标走"按后缀问系统"，其余走系统图标列表
+        const bool extracted = task.typeIcon
+            ? ExtractTypeIcon(task, pixels, width, height)
+            : (task.isThumbnail
+                   ? ExtractTaskThumbnail(task, pixels, width, height)
+                   : ExtractTaskIcon(task, pixels, width, height));
         const long long elapsedMs = static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - extractStart).count());
@@ -2434,6 +2604,11 @@ void IconCache::WorkerMain()
     {
         m_workerLargeList->Release();
         m_workerLargeList = nullptr;
+    }
+    if (m_workerJumboList != nullptr)
+    {
+        m_workerJumboList->Release();
+        m_workerJumboList = nullptr;
     }
 
     ::CoUninitialize();

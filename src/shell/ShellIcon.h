@@ -312,6 +312,10 @@ private:
         // true=按扩展名共享的普通关联类图标：提取结果挂扩展名 key，回插进扩展名内存表，
         // 而不是按路径进路径表。代表路径仅用于后台提取，不进 key。
         bool         extShared = false;
+        // true=「文件类型图标」任务：不读代表文件本身，只按扩展名问系统要该类型的标准图标
+        // （cdr 的绿色图标、pdf 的 PDF 图标这类），再缩放到目标边长。
+        // 缩略图没到货前顶格子用，保证不会显示成"某个同后缀文件的缩略图"。
+        bool         typeIcon = false;
     };
 
     // 后台取好的结果，交给界面线程处理（界面线程负责塞图像列表）
@@ -380,6 +384,12 @@ private:
     // 文件流解码（云占位重解析替身走不通处理器链路时靠这一级），等比贴进方形透明画布。
     bool ExtractTaskImageWic(const IconTask& task, std::vector<BYTE>& pixels,
                              int& width, int& height);
+
+    // 「文件类型图标」提取：不碰代表文件，只按扩展名问系统要该类型的标准图标，
+    // 取当前系统能给的最大尺寸（Jumbo 256 → 48），再缩放到目标边长贴进方形透明画布。
+    // 用途：大档缩略图没到货前顶格子，绝不能显示成"某个同后缀文件的缩略图"。
+    bool ExtractTypeIcon(const IconTask& task, std::vector<BYTE>& pixels,
+                         int& width, int& height);
 
     // 组装缩略图缓存 key：路径 + 大小 + 修改时间 + 边长 + 版本
     std::wstring BuildThumbKey(const std::wstring& path, IconSize size,
@@ -519,6 +529,9 @@ private:
     // 后台线程自己的系统图像列表：COM 对象不能跨线程用，线程里自己拿一份
     IImageList* m_workerSmallList = nullptr;
     IImageList* m_workerLargeList = nullptr;
+    // Jumbo（256×256）系统列表：取"文件类型图标"时优先用它，能拿到高分辨率原图，
+    // 缩到 96/128 也清晰；拿不到再退回 48。只在后台线程用。
+    IImageList* m_workerJumboList = nullptr;
     std::unordered_map<int, int>          m_dimmedIconCache;          // 小图标(16)原索引 → 半透明索引
     std::unordered_map<int, int>          m_largeDimmedIconCache;     // 中/大(32/48，系统列表)原索引 → 半透明索引
     // 96/128/256 三档是程序自建列表，槽位编号各自独立，淡化副本必须分档缓存，不能共用一套
