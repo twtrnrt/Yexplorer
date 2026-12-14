@@ -836,7 +836,11 @@ int FileListView::IconIndexForEntry(const shell::ShellEntry& entry)
     {
         const int thumbIndex = m_iconCache->GetThumbnailIndexAsync(
             entry.fullPath, entry.size, entry.modified, iconSize);
-        if (thumbIndex >= 0)
+        // 必须写 > 0：0 的意思是"确定取不到"，不是"索引 0"。
+        // 早期写成 >= 0 把 0 当成有效索引返回，48 档于是画成系统 0 号槽的默认白纸、
+        // 96/128/256 档画成自建列表 0 号槽的透明占位（整片空白）。索引 0 永远不会是
+        // 真缩略图——缩略图都是追加进列表的，追加得到的槽号必然 > 0。
+        if (thumbIndex > 0)
         {
             return thumbIndex;
         }

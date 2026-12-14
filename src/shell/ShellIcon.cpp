@@ -2329,7 +2329,14 @@ void IconCache::WorkerMain()
         m_extractTotalMs.fetch_add(elapsedMs);
 
         // 扩展名能力取样：这一张图是"真内容图"还是"统一图标"，靠实际结果判断，
-        // 不靠注册表声明。取样只发生在 48 及以上的图标，以及所有缩略图。
+        // 不靠注册表声明。
+        //
+        // 【采样只认 48 档，别的档位一概不采】
+        //   同一张图在不同档位边长不同（48×48 / 96×96 / 128×128 / 256×256），
+        //   像素哈希必然不一样。如果各档位混着采，同一后缀只要用户在两个档位间切一次，
+        //   就会被判成"图不同"→ 误判成 A 组（逐文件），实测就是这么全线误判的。
+        //   现在只拿 48 档采样：48 是"图标真身"的最小公共档位，同一后缀同一档位的图
+        //   经实测字节级完全相同，判据才可靠。
         if (extracted && !task.path.empty())
         {
             const std::wstring sampleExt = ExtractExtension(task.path);
@@ -2337,11 +2344,10 @@ void IconCache::WorkerMain()
             {
                 if (task.isThumbnail)
                 {
-                    // 真出过缩略图 → 这个后缀就是"能出内容图"的铁证
+                    // 真出过缩略图 → 这个后缀就是"能出内容图"的铁证（任何档位都算）
                     RecordThumbnailSuccess(sampleExt);
                 }
-                else if (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
-                         task.size == IconSize::Extra128 || task.size == IconSize::Extra256)
+                else if (task.size == IconSize::Large)
                 {
                     if (!IsEmbeddedIconExtension(task.path))
                     {
@@ -2353,9 +2359,8 @@ void IconCache::WorkerMain()
         else if (!extracted && !task.isThumbnail && !task.path.empty())
         {
             // 取图失败也要记一笔：整个后缀一个样本都没成功、连失败几次就该收手，
-            // 不能让它把每个文件都拖去白跑一遍。
-            if (task.size == IconSize::Large || task.size == IconSize::Extra96 ||
-                task.size == IconSize::Extra128 || task.size == IconSize::Extra256)
+            // 不能让它把每个文件都拖去白跑一遍。失败同样只认 48 档，理由同上。
+            if (task.size == IconSize::Large)
             {
                 const std::wstring failExt = ExtractExtension(task.path);
                 if (!failExt.empty() && failExt[0] == L'.' && !IsEmbeddedIconExtension(task.path))
