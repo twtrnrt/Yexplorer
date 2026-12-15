@@ -950,7 +950,7 @@ void MainWindow::CreateChildControls()
         // 说明：这几个都是"窗口级"快捷键，只在焦点不在输入框时生效
         //       （消息循环里已经判断过，焦点在 Edit 时整张表都会跳过）。
         { static_cast<BYTE>(FCONTROL | FVIRTKEY), 'N', kCommandNewWindow },    // 新窗口
-        { static_cast<BYTE>(FCONTROL | FVIRTKEY), 'T', kCommandNewTab },       // 新标签（主文件夹）
+        { static_cast<BYTE>(FCONTROL | FVIRTKEY), 'T', kCommandNewTab },       // 新标签（桌面 / Home）
         { static_cast<BYTE>(FCONTROL | FVIRTKEY), 'W', kCommandCloseWindow },  // 关闭当前标签
         { static_cast<BYTE>(FCONTROL | FSHIFT | FVIRTKEY), VK_TAB, kCommandPrevTab },
         { static_cast<BYTE>(FCONTROL | FVIRTKEY), VK_TAB, kCommandNextTab },
@@ -1518,7 +1518,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
             if (::PtInRect(&m_tabPlusRect, pt))
             {
-                NewTab(shell::kHomeFolderPath);
+                // 标签栏「+」：新标签默认落在本程序的顶层桌面容器（界面标题显示 Home）
+                NewTab(shell::kTopDesktopPath);
             }
             return 0;
         }
@@ -2813,13 +2814,14 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
         return true;
     }
     case kCommandHomeWindow:
-        // Ctrl+T 已改为新标签；这个命令保留给菜单里的「新窗口打开主文件夹」
+        // Ctrl+T 已改为新标签；这个命令保留给菜单里的「新窗口打开桌面（Home）」
         OpenFolderInNewWindow(shell::kTopDesktopPath, true);
         return true;
     case kCommandNewTab:
         if (core::Settings::Instance().TabsEnabled())
         {
-            NewTab(shell::kHomeFolderPath);
+            // 新标签默认落在本程序的顶层桌面容器（界面标题显示 Home），与「+」按钮一致
+            NewTab(shell::kTopDesktopPath);
         }
         else
         {

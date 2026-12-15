@@ -148,7 +148,7 @@ static const int kCommandAutoFitColumns  = 3220;  // Ctrl+加号：列宽自适�
 
 // 右键「在终端中打开」（文件夹、文件夹空白处、盘符根都给）
 static const int kCommandOpenTerminal   = 3221;
-static const int kCommandNewTab         = 3222;  // Ctrl+T：新标签（主文件夹）
+static const int kCommandNewTab         = 3222;  // Ctrl+T：新标签（桌面 / Home）
 static const int kCommandNextTab        = 3223;  // Ctrl+Tab
 static const int kCommandPrevTab        = 3224;  // Ctrl+Shift+Tab
 
