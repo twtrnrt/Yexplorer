@@ -229,7 +229,7 @@ public:
     // ----------------------------------------------------------------------
     enum class ExtIconClass
     {
-        Unknown,   // 还没攒够证据：前 3 个样本按逐文件处理，边显示边取样
+        Unknown,   // 还没定论：先按逐文件试，本次运行连失败 3 次就改按共享
         PerFile,   // 逐文件（能出内容图，或图标随内容变）
         Shared     // 按扩展名共享一张
     };
@@ -239,7 +239,7 @@ public:
 
     // 这个文件当前要不要「逐文件」取图：
     //   图片永远 true；判成 PerFile 的 true；判成 Shared 的 false；
-    //   Unknown 时前 3 个样本 true（样本够了仍失败就转 Shared，不再白跑）。
+    //   Unknown 时只要本次运行该后缀缩略图还没连失败 3 次就 true（失败账只存内存，重启重试）。
     bool WantsPerFileImage(const std::wstring& name);
 
     // 判定文件路径（%LOCALAPPDATA%\FileExplorer\iconclass.txt），供诊断/清理用
