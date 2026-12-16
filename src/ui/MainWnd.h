@@ -67,6 +67,8 @@ static const int kControlIdHome    = 1010;   // 主页（去「主文件夹」�
 static const int kControlIdRefresh = 1011;   // 刷新
 static const int kControlIdThisPc  = 1012;   // 计算机图标（去「此电脑」）
 static const int kControlIdSettings = 1013;  // 设置（地址栏右端的齿轮）
+static const int kControlIdNewFolder = 1014; // 新建文件夹（齿轮左边）
+static const int kControlIdNewFile   = 1015; // 新建文件（齿轮左边，点了弹新建菜单）
 
 // 快捷键命令 ID（和控件 ID 分开编号，避免撞号）
 static const int kCommandCopy      = 3101;   // Ctrl+C
@@ -523,6 +525,10 @@ private:
     // 「新建」菜单内容（二级菜单：文件夹 + 系统 ShellNew 里登记的各类新文件模板）
     void FillNewMenuContents(HMENU subMenu);
 
+    // 工具栏「新建文件」按钮：在按钮正下方弹出和右键一样的「新建」菜单，
+    // 项和右键子菜单同一份快照、同一套命令号，点完照常走 WM_COMMAND
+    void ShowToolbarNewFileMenu();
+
     // 按「新建」快照里第 index 项建一个东西出来（文件夹 / 文本文档 / 快捷方式…）
     void DoNewItem(size_t index);
 
@@ -804,6 +810,8 @@ private:
     FlatButton   m_refreshButton;      // 刷新
     FlatButton   m_thisPcButton;       // 计算机图标（地址栏左端，点了去「此电脑」）
     FlatButton   m_settingsButton;     // 设置（齿轮，地址栏右端）
+    FlatButton   m_newFolderButton;    // 新建文件夹（齿轮左边，直接建文件夹）
+    FlatButton   m_newFileButton;      // 新建文件（齿轮左边，弹出「新建」菜单）
     AddressBar   m_addressBar;         // 地址栏（分段可点击，比如 C: > Windows）
 
     HWND         m_hStatusBar     = nullptr;

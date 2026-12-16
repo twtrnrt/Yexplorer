@@ -878,6 +878,15 @@ void MainWindow::CreateChildControls()
     m_settingsButton.Create(m_hWnd, kControlIdSettings, FlatButton::ArrowKind::Gear, m_hInstance);
     m_settingsButton.SetBackgroundColor(RGB(255, 255, 255));
 
+    // 新建文件夹 / 新建文件：排在齿轮左边，同样白色底、和地址栏连成一片。
+    //   新建文件夹 → 直接在当前目录建一个文件夹（等同右键「新建文件夹」）
+    //   新建文件   → 在按钮下方弹出和右键一样的「新建」菜单（文本、PDF、WPS PDF……）
+    m_newFolderButton.Create(m_hWnd, kControlIdNewFolder, FlatButton::ArrowKind::NewFolder, m_hInstance);
+    m_newFolderButton.SetBackgroundColor(RGB(255, 255, 255));
+
+    m_newFileButton.Create(m_hWnd, kControlIdNewFile, FlatButton::ArrowKind::NewFile, m_hInstance);
+    m_newFileButton.SetBackgroundColor(RGB(255, 255, 255));
+
     // ---------------- 4. 地址栏（分段可点击） ----------------
     if (m_addressBar.Create(m_hWnd, kControlIdAddress, m_hInstance))
     {
@@ -2944,6 +2953,15 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             }
             return true;
         }
+        case kControlIdNewFolder:
+            // 工具栏「新建文件夹」：和右键「新建文件夹」/Ctrl+Shift+N 走同一条路
+            // （建完选中刚建的文件夹并直接进入改名；虚拟目录里按钮是灰的，点不动）
+            DoNewFolder();
+            return true;
+        case kControlIdNewFile:
+            // 工具栏「新建文件」：在按钮下方弹「新建」菜单（和右键里那个子菜单同一份内容）
+            ShowToolbarNewFileMenu();
+            return true;
         default:
             break;
         }
@@ -11843,16 +11861,26 @@ void MainWindow::LayoutChildren()
     cursorX += computerWidth;
 
     // ---- 地址栏 ----
-    // 地址栏右端留出齿轮按钮的位置；齿轮贴在地址栏右边、白色底连成一片
-    int settingsWidth = Scale(28);
-    int addressWidth = clientWidth - cursorX - margin - settingsWidth;
+    // 地址栏右端依次留出：新建文件夹、新建文件、齿轮三个按钮的位置，
+    // 三个按钮都是白色底，和地址栏连成一片
+    int settingsWidth  = Scale(28);
+    int newFolderWidth = Scale(28);
+    int newFileWidth   = Scale(28);
+    int rightButtonsWidth = newFolderWidth + newFileWidth + settingsWidth;
+    int addressWidth = clientWidth - cursorX - margin - rightButtonsWidth;
     if (addressWidth < Scale(150))
     {
         addressWidth = Scale(150);
     }
     placeWindow(m_addressBar.Handle(), cursorX, addressY, addressWidth, addressHeight);
 
-    placeWindow(m_settingsButton.Handle(), cursorX + addressWidth, addressY, settingsWidth, addressHeight);
+    // 齿轮左边从左到右：新建文件夹 → 新建文件 → 齿轮
+    int rightX = cursorX + addressWidth;
+    placeWindow(m_newFolderButton.Handle(), rightX, addressY, newFolderWidth, addressHeight);
+    rightX += newFolderWidth;
+    placeWindow(m_newFileButton.Handle(), rightX, addressY, newFileWidth, addressHeight);
+    rightX += newFileWidth;
+    placeWindow(m_settingsButton.Handle(), rightX, addressY, settingsWidth, addressHeight);
 
     // ---- 地址栏下面那条横线 ----
     // 整条窗口宽，把上方"路径 + 按钮"的工具条和下面的内容区隔开
@@ -12052,6 +12080,16 @@ void MainWindow::UpdateNavigationState()
     // 而不是像以前那样在 "C:\" 上永远亮着却点不动
     std::wstring parent = current.empty() ? std::wstring() : shell::GetParentPath(current);
     ::EnableWindow(m_upButton.Handle(), parent.empty() ? FALSE : TRUE);
+
+    // 工具栏「新建文件夹 / 新建文件」：只有当前目录真的能写才亮。
+    // 虚拟目录（此电脑 ::、控制面板、主文件夹容器）、回收站、压缩包内部都不给新建，
+    // 和右键菜单里「新建文件夹 / 新建」置灰、隐藏的口径保持一致。
+    const bool canCreateHere = !current.empty() &&
+                               current.compare(0, 2, L"::") != 0 &&
+                               current.compare(0, 6, L"shell:") != 0 &&
+                               !IsRecycleBinPath() && !m_currentIsContainer;
+    ::EnableWindow(m_newFolderButton.Handle(), canCreateHere ? TRUE : FALSE);
+    ::EnableWindow(m_newFileButton.Handle(), canCreateHere ? TRUE : FALSE);
 }
 
 // ----------------------------------------------------------------------------

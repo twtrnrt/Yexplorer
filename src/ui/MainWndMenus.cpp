@@ -1656,6 +1656,68 @@ void MainWindow::FillNewMenuContents(HMENU subMenu)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 工具栏「新建文件」按钮：在按钮正下方弹出和右键一样的「新建」菜单
+//
+// 菜单内容与右键 →「新建」子菜单完全一致：同一份启动时枚举好的快照
+// （m_shellNewItems）、同一个 FillNewMenuContents、同一套命令号
+// （kCommandNewBase + 下标），所以点完走同一条 WM_COMMAND → DoNewItem，
+// 不需要另写创建逻辑，也不用在弹出时读注册表（零成本口径不变）。
+// 菜单关闭后按右键菜单那套清理自绘项数据和图标位图。
+// ---------------------------------------------------------------------------
+void MainWindow::ShowToolbarNewFileMenu()
+{
+    if (m_newFileButton.Handle() == nullptr)
+    {
+        return;
+    }
+
+    // 每次弹菜单前先清掉上一次的自绘项数据（和右键菜单同一套清理）
+    m_menuDrawItems.clear();
+    for (HBITMAP bitmap : m_menuBitmaps) ::DeleteObject(bitmap);
+    m_menuBitmaps.clear();
+    m_liveSubMenus.clear();
+
+    HMENU menu = ::CreatePopupMenu();
+    if (menu == nullptr)
+    {
+        return;
+    }
+
+    FillNewMenuContents(menu);
+
+    // 一项都没填出来（快照空且占位也没加上）就不弹空菜单
+    if (::GetMenuItemCount(menu) == 0)
+    {
+        ::DestroyMenu(menu);
+        m_menuDrawItems.clear();
+        return;
+    }
+
+    // 弹在按钮正下方，菜单左边和按钮左边对齐
+    RECT buttonRect = {};
+    ::GetWindowRect(m_newFileButton.Handle(), &buttonRect);
+
+    const int command = ::TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+        buttonRect.left, buttonRect.bottom, 0, m_hWnd, nullptr);
+
+    ::DestroyMenu(menu);
+
+    // 菜单已经关了，自绘项数据和图标位图都放掉（和右键菜单一致）
+    m_menuDrawItems.clear();
+    m_liveSubMenus.clear();
+    for (HBITMAP bitmap : m_menuBitmaps) ::DeleteObject(bitmap);
+    m_menuBitmaps.clear();
+
+    if (command != 0)
+    {
+        // 和右键菜单一样：菜单里点的命令号转成 WM_COMMAND 交给主命令分发，
+        // kCommandNewBase + 下标 会落到 DoNewItem，kCommandNewFolder 落到 DoNewFolder
+        ::PostMessageW(m_hWnd, WM_COMMAND, MAKEWPARAM(static_cast<WORD>(command), 0), 0);
+    }
+}
+
 // ----------------------------------------------------------------------------
 // 自绘菜单项绘制
 //

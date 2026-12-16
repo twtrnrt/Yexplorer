@@ -31,6 +31,8 @@ const wchar_t* kGlyphRefresh = L"\xE72C";   // 刷新（圆形箭头）
 const wchar_t* kGlyphHome    = L"\xE80F";   // 主页（小房子）
 const wchar_t* kGlyphPc      = L"\xE977";   // 计算机（系统图标取不到时的备用字形）
 const wchar_t* kGlyphGear    = L"\xE713";   // 设置（齿轮）
+const wchar_t* kGlyphNewFolder = L"\xE8F4"; // 新建文件夹（带加号的文件夹）
+const wchar_t* kGlyphNewFile   = L"\xE7C3"; // 新建文件（空白页）
 
 } // namespace
 
@@ -447,6 +449,8 @@ void FlatButton::DrawArrow(HDC hdc, const RECT& clientRect)
     case ArrowKind::Home:     glyph = kGlyphHome;    break;
     case ArrowKind::Computer: glyph = kGlyphPc;      break;
     case ArrowKind::Gear:     glyph = kGlyphGear;    break;
+    case ArrowKind::NewFolder: glyph = kGlyphNewFolder; break;
+    case ArrowKind::NewFile:   glyph = kGlyphNewFile;   break;
     }
 
     ::SetBkMode(hdc, TRANSPARENT);
