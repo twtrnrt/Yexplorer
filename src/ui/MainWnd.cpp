@@ -937,11 +937,11 @@ void MainWindow::CreateChildControls()
     const COLORREF statusBgColor = ::GetSysColor(COLOR_BTNFACE);
     m_zoomInButton.Create(m_hWnd, kControlIdZoomIn, FlatButton::ArrowKind::ZoomIn, m_hInstance);
     m_zoomInButton.SetBackgroundColor(statusBgColor);
-    m_zoomInButton.SetHoverColors(RGB(230, 230, 230), RGB(214, 214, 214));
+    m_zoomInButton.SetHoverColors(RGB(228, 228, 228), RGB(210, 210, 210));
 
     m_zoomOutButton.Create(m_hWnd, kControlIdZoomOut, FlatButton::ArrowKind::ZoomOut, m_hInstance);
     m_zoomOutButton.SetBackgroundColor(statusBgColor);
-    m_zoomOutButton.SetHoverColors(RGB(230, 230, 230), RGB(214, 214, 214));
+    m_zoomOutButton.SetHoverColors(RGB(228, 228, 228), RGB(210, 210, 210));
 
     // ---------------- 6. 键盘快捷键 ----------------
     // 用系统的加速键表，好处是不用去拦截每个控件的按键消息
@@ -11893,21 +11893,23 @@ void MainWindow::LayoutChildren()
         deferredLayout = next;
     };
 
-    // ---- 状态栏右端的 ＋ / － 档位按钮 ----
+    // ---- 状态栏右端的 － / ＋ 档位按钮 ----
     // 叠在状态栏最右边，给右下角的缩放抓手（SBARS_SIZEGRIP，约 16px 见方）留出位置；
-    // 顺序从左到右：＋ 在左、－ 在右。高度比状态栏矮 1px、上下各留 1px 缝隙，避免压住边框。
+    // 顺序从左到右：－（缩小）在左、＋（放大）在右（和系统缩放条习惯一致）。
+    // 两个按钮之间留 2px 缝，悬停时各自是独立的圆角浅灰块，看着像一对软按钮而不是一整块。
     const int zoomGripMargin = Scale(18);                       // 缩放手柄占的宽度 + 一点空隙
     const int zoomButtonHeight = statusHeight - Scale(2);       // 按钮高
-    const int zoomButtonWidth  = Scale(28);                     // 按钮宽
+    const int zoomButtonWidth  = Scale(26);                     // 按钮宽
+    const int zoomButtonGap    = Scale(2);                      // 两按钮之间的缝
     int zoomButtonY = statusTop.y + (statusHeight - zoomButtonHeight) / 2;
     if (zoomButtonY < statusTop.y)
     {
         zoomButtonY = statusTop.y;
     }
-    const int zoomInX  = clientWidth - zoomGripMargin - zoomButtonWidth * 2;
-    const int zoomOutX = zoomInX + zoomButtonWidth;
-    placeWindow(m_zoomInButton.Handle(),  zoomInX,  zoomButtonY, zoomButtonWidth, zoomButtonHeight);
+    const int zoomOutX = clientWidth - zoomGripMargin - zoomButtonWidth * 2 - zoomButtonGap;
+    const int zoomInX  = zoomOutX + zoomButtonWidth + zoomButtonGap;
     placeWindow(m_zoomOutButton.Handle(), zoomOutX, zoomButtonY, zoomButtonWidth, zoomButtonHeight);
+    placeWindow(m_zoomInButton.Handle(),  zoomInX,  zoomButtonY, zoomButtonWidth, zoomButtonHeight);
 
     // ---- 导航按钮 ----
     int buttonY = tabBarHeight + (navHeight - buttonHeight) / 2;

@@ -33,8 +33,8 @@ const wchar_t* kGlyphPc      = L"\xE977";   // 计算机（系统图标取不到
 const wchar_t* kGlyphGear    = L"\xE713";   // 设置（齿轮）
 const wchar_t* kGlyphNewFolder = L"\xE8F4"; // 新建文件夹（带加号的文件夹）
 const wchar_t* kGlyphNewFile   = L"\xE7C3"; // 新建文件（空白页）
-const wchar_t* kGlyphZoomIn    = L"\xE710"; // 放大档位（＋）
-const wchar_t* kGlyphZoomOut   = L"\xE738"; // 缩小档位（－）
+const wchar_t* kGlyphZoomIn    = L"\xE8A3"; // 放大档位（带加号的放大镜）
+const wchar_t* kGlyphZoomOut   = L"\xE71F"; // 缩小档位（带减号的放大镜）
 
 } // namespace
 
