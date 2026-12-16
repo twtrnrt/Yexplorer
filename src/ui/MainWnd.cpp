@@ -11862,20 +11862,22 @@ void MainWindow::LayoutChildren()
 
     // ---- 地址栏 ----
     // 地址栏右端依次留出：新建文件夹、新建文件、齿轮三个按钮的位置，
-    // 三个按钮底色是工具条的 248 灰
+    // 三个按钮底色是工具条的 248 灰；
+    // 地址栏和「新建文件夹」之间再留 8px 空白（露出工具条底色 248 灰）
     int settingsWidth  = Scale(28);
     int newFolderWidth = Scale(28);
     int newFileWidth   = Scale(28);
+    int rightButtonGap = Scale(8);
     int rightButtonsWidth = newFolderWidth + newFileWidth + settingsWidth;
-    int addressWidth = clientWidth - cursorX - margin - rightButtonsWidth;
+    int addressWidth = clientWidth - cursorX - margin - rightButtonsWidth - rightButtonGap;
     if (addressWidth < Scale(150))
     {
         addressWidth = Scale(150);
     }
     placeWindow(m_addressBar.Handle(), cursorX, addressY, addressWidth, addressHeight);
 
-    // 齿轮左边从左到右：新建文件夹 → 新建文件 → 齿轮
-    int rightX = cursorX + addressWidth;
+    // 齿轮左边从左到右：8px 空白 → 新建文件夹 → 新建文件 → 齿轮
+    int rightX = cursorX + addressWidth + rightButtonGap;
     placeWindow(m_newFolderButton.Handle(), rightX, addressY, newFolderWidth, addressHeight);
     rightX += newFolderWidth;
     placeWindow(m_newFileButton.Handle(), rightX, addressY, newFileWidth, addressHeight);
