@@ -874,18 +874,18 @@ void MainWindow::CreateChildControls()
     m_thisPcButton.Create(m_hWnd, kControlIdThisPc, FlatButton::ArrowKind::Computer, m_hInstance);
     m_thisPcButton.SetBackgroundColor(RGB(255, 255, 255));
 
-    // 设置：贴在地址栏右端（齿轮），白色底
+    // 设置：贴在地址栏右端（齿轮），底色用工具条的 248 灰
     m_settingsButton.Create(m_hWnd, kControlIdSettings, FlatButton::ArrowKind::Gear, m_hInstance);
-    m_settingsButton.SetBackgroundColor(RGB(255, 255, 255));
+    m_settingsButton.SetBackgroundColor(toolbarColor);
 
-    // 新建文件夹 / 新建文件：排在齿轮左边，同样白色底、和地址栏连成一片。
+    // 新建文件夹 / 新建文件：排在齿轮左边，底色同样用工具条的 248 灰。
     //   新建文件夹 → 直接在当前目录建一个文件夹（等同右键「新建文件夹」）
     //   新建文件   → 在按钮下方弹出和右键一样的「新建」菜单（文本、PDF、WPS PDF……）
     m_newFolderButton.Create(m_hWnd, kControlIdNewFolder, FlatButton::ArrowKind::NewFolder, m_hInstance);
-    m_newFolderButton.SetBackgroundColor(RGB(255, 255, 255));
+    m_newFolderButton.SetBackgroundColor(toolbarColor);
 
     m_newFileButton.Create(m_hWnd, kControlIdNewFile, FlatButton::ArrowKind::NewFile, m_hInstance);
-    m_newFileButton.SetBackgroundColor(RGB(255, 255, 255));
+    m_newFileButton.SetBackgroundColor(toolbarColor);
 
     // ---------------- 4. 地址栏（分段可点击） ----------------
     if (m_addressBar.Create(m_hWnd, kControlIdAddress, m_hInstance))
@@ -11862,7 +11862,7 @@ void MainWindow::LayoutChildren()
 
     // ---- 地址栏 ----
     // 地址栏右端依次留出：新建文件夹、新建文件、齿轮三个按钮的位置，
-    // 三个按钮都是白色底，和地址栏连成一片
+    // 三个按钮底色是工具条的 248 灰
     int settingsWidth  = Scale(28);
     int newFolderWidth = Scale(28);
     int newFileWidth   = Scale(28);
