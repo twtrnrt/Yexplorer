@@ -12036,6 +12036,20 @@ void MainWindow::LayoutChildren()
         deferredLayout = nullptr;
     }
 
+    // 状态栏控件在 WM_SIZE 时会把自己提到兄弟窗口最上层（comctl32 内部行为），
+    // 会把叠在它右端的 ＋/－ 按钮压到下面、肉眼完全看不到。
+    // 所以每次布局提交完，再把这两个按钮显式提到最上层（只改 z 序，不移动不改大小）。
+    if (m_zoomInButton.Handle() != nullptr)
+    {
+        ::SetWindowPos(m_zoomInButton.Handle(), HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (m_zoomOutButton.Handle() != nullptr)
+    {
+        ::SetWindowPos(m_zoomOutButton.Handle(), HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
     // 文件列表放在批量提交之后单独摆：
     // 它内部要按"自己的最终宽度"重排列宽（LayoutColumns），
     // 所以必须等它的尺寸真正生效之后再算，否则算出来的是旧宽度。
