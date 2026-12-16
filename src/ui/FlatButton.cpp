@@ -33,6 +33,8 @@ const wchar_t* kGlyphPc      = L"\xE977";   // 计算机（系统图标取不到
 const wchar_t* kGlyphGear    = L"\xE713";   // 设置（齿轮）
 const wchar_t* kGlyphNewFolder = L"\xE8F4"; // 新建文件夹（带加号的文件夹）
 const wchar_t* kGlyphNewFile   = L"\xE7C3"; // 新建文件（空白页）
+const wchar_t* kGlyphZoomIn    = L"\xE710"; // 放大档位（＋）
+const wchar_t* kGlyphZoomOut   = L"\xE738"; // 缩小档位（－）
 
 } // namespace
 
@@ -216,6 +218,17 @@ void FlatButton::SetBackgroundColor(COLORREF color)
     }
 }
 
+void FlatButton::SetHoverColors(COLORREF hotColor, COLORREF pressedColor)
+{
+    m_hotColor     = hotColor;
+    m_pressedColor = pressedColor;
+
+    if (m_hWnd != nullptr)
+    {
+        ::InvalidateRect(m_hWnd, nullptr, FALSE);
+    }
+}
+
 // ============================================================================
 // 消息处理
 // ============================================================================
@@ -375,7 +388,7 @@ void FlatButton::Draw(HDC hdc)
     // ---- 悬停 / 按下：浅灰圆角背景 ----
     if (m_hot || m_pressed)
     {
-        COLORREF fillColor = m_pressed ? kPressedColor : kHotColor;
+        COLORREF fillColor = m_pressed ? m_pressedColor : m_hotColor;
 
         HBRUSH fillBrush = ::CreateSolidBrush(fillColor);
         HPEN   noPen     = ::CreatePen(PS_NULL, 0, 0);
@@ -451,14 +464,17 @@ void FlatButton::DrawArrow(HDC hdc, const RECT& clientRect)
     case ArrowKind::Gear:     glyph = kGlyphGear;    break;
     case ArrowKind::NewFolder: glyph = kGlyphNewFolder; break;
     case ArrowKind::NewFile:   glyph = kGlyphNewFile;   break;
+    case ArrowKind::ZoomIn:    glyph = kGlyphZoomIn;    break;
+    case ArrowKind::ZoomOut:   glyph = kGlyphZoomOut;   break;
     }
 
     ::SetBkMode(hdc, TRANSPARENT);
     ::SetTextColor(hdc, arrowColor);
 
-    // 后退 / 前进 / 向上 / 刷新 用 14px 那套，看起来比原来小一成
+    // 后退 / 前进 / 向上 / 刷新 / 放大缩小 用 14px 那套，看起来比原来小一成
     const bool  useSmall = (m_kind == ArrowKind::Back || m_kind == ArrowKind::Forward ||
-                            m_kind == ArrowKind::Up   || m_kind == ArrowKind::Refresh);
+                            m_kind == ArrowKind::Up   || m_kind == ArrowKind::Refresh ||
+                            m_kind == ArrowKind::ZoomIn || m_kind == ArrowKind::ZoomOut);
     HFONT       font     = (useSmall && m_hArrowFontSmall != nullptr) ? m_hArrowFontSmall : m_hArrowFont;
 
     HGDIOBJ oldFont = ::SelectObject(hdc, font);

@@ -914,7 +914,9 @@ void MainWindow::CreateChildControls()
         0,
         STATUSCLASSNAMEW,
         nullptr,
-        WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
+        // 带 WS_CLIPSIBLINGS：右端叠着 ＋/－ 两个兄弟按钮，状态栏重绘（改文字、进度条）
+        // 时不能画到按钮身上，否则按钮会被状态栏底色盖掉
+        WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | WS_CLIPSIBLINGS,
         0, 0, 0, 0, m_hWnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(1005)),
         m_hInstance, nullptr);
@@ -926,6 +928,20 @@ void MainWindow::CreateChildControls()
 
     // 状态栏跟随系统视觉主题
     m_pasteBar.Attach(m_hWnd, m_hStatusBar);
+
+    // ---------------- 5.1 状态栏右端的 ＋ / － 档位按钮 ----------------
+    // 两个按钮是主窗口的子控件，叠在状态栏右端（缩放手柄左侧）；因为创建得比状态栏晚，
+    // 自然压在状态栏上面（同级子窗口后创建的在上层），不需要额外调 z 序。
+    // 功能与 Ctrl+鼠标滚轮完全一致：＋ 放大一档、－ 缩小一档（见 StepViewZoom）。
+    // 底色取系统按钮面灰色（跟状态栏一致），悬停/按下色比底色深一档，否则 240 悬停在 240 上看不出反馈。
+    const COLORREF statusBgColor = ::GetSysColor(COLOR_BTNFACE);
+    m_zoomInButton.Create(m_hWnd, kControlIdZoomIn, FlatButton::ArrowKind::ZoomIn, m_hInstance);
+    m_zoomInButton.SetBackgroundColor(statusBgColor);
+    m_zoomInButton.SetHoverColors(RGB(230, 230, 230), RGB(214, 214, 214));
+
+    m_zoomOutButton.Create(m_hWnd, kControlIdZoomOut, FlatButton::ArrowKind::ZoomOut, m_hInstance);
+    m_zoomOutButton.SetBackgroundColor(statusBgColor);
+    m_zoomOutButton.SetHoverColors(RGB(230, 230, 230), RGB(214, 214, 214));
 
     // ---------------- 6. 键盘快捷键 ----------------
     // 用系统的加速键表，好处是不用去拦截每个控件的按键消息
@@ -1650,14 +1666,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         // 不统一落详细信息。
         if (wParam & MK_CONTROL)
         {
-            const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            int step = ViewStepIndex(m_viewMode);
-            step = (delta > 0) ? (step + 1) : (step - 1);
-            if (step < 0) step = 0;
-            if (step > 5) step = 5;
-            const FileListView::ViewMode target =
-                (step == 0) ? m_baseGroupMode : ViewModeForStep(step);
-            ApplyViewMode(target, true);
+            // 切档逻辑统一收在 StepViewZoom()，状态栏的 ＋/－ 按钮也调它
+            StepViewZoom(GET_WHEEL_DELTA_WPARAM(wParam) > 0);
             return 0;
         }
         break;
@@ -2961,6 +2971,14 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
         case kControlIdNewFile:
             // 工具栏「新建文件」：在按钮下方弹「新建」菜单（和右键里那个子菜单同一份内容）
             ShowToolbarNewFileMenu();
+            return true;
+        case kControlIdZoomIn:
+            // 状态栏「＋」：和 Ctrl+滚轮向上一样放大一档（到 256 档时按钮已置灰点不动）
+            StepViewZoom(true);
+            return true;
+        case kControlIdZoomOut:
+            // 状态栏「－」：和 Ctrl+滚轮向下一样缩小一档（到最左组时按钮已置灰点不动）
+            StepViewZoom(false);
             return true;
         default:
             break;
@@ -9711,6 +9729,46 @@ void MainWindow::ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoic
             m_fileListView.EnsureVisiblePath(topPath);
         }
     }
+
+    // 视图档位变了：状态栏右端 ＋/－ 按钮的置灰状态跟着刷新
+    UpdateViewStepButtonsState();
+}
+
+// ----------------------------------------------------------------------------
+// 按「视图档位链条」切一档
+//
+// 状态栏右端的 ＋/－ 按钮和 Ctrl+鼠标滚轮共用这一份逻辑：
+//   链条：16px 组(详细/小图标/列表) → 平铺 → 大图标48 → 96 → 128 → 256
+//   到顶（256）再放大、到最左组再缩小都停住不循环；
+//   退回最左组时恢复离开前的具体视图（m_baseGroupMode）。
+// ----------------------------------------------------------------------------
+void MainWindow::StepViewZoom(bool zoomIn)
+{
+    int step = ViewStepIndex(m_viewMode);
+    step = zoomIn ? (step + 1) : (step - 1);
+    if (step < 0) step = 0;
+    if (step > 5) step = 5;
+    const FileListView::ViewMode target =
+        (step == 0) ? m_baseGroupMode : ViewModeForStep(step);
+    ApplyViewMode(target, true);
+}
+
+// ----------------------------------------------------------------------------
+// 刷新状态栏 ＋/－ 按钮的可用状态
+//
+// 到最高档（step == 5，256）时 ＋ 置灰，到最左组（step == 0）时 － 置灰。
+// 按钮还没创建时（启动早期）直接跳过。
+// ----------------------------------------------------------------------------
+void MainWindow::UpdateViewStepButtonsState()
+{
+    if (m_zoomInButton.Handle() == nullptr || m_zoomOutButton.Handle() == nullptr)
+    {
+        return;
+    }
+
+    const int step = ViewStepIndex(m_viewMode);
+    ::EnableWindow(m_zoomInButton.Handle(),  (step < 5) ? TRUE : FALSE);
+    ::EnableWindow(m_zoomOutButton.Handle(), (step > 0) ? TRUE : FALSE);
 }
 
 // ============================================================================
@@ -11835,6 +11893,22 @@ void MainWindow::LayoutChildren()
         deferredLayout = next;
     };
 
+    // ---- 状态栏右端的 ＋ / － 档位按钮 ----
+    // 叠在状态栏最右边，给右下角的缩放抓手（SBARS_SIZEGRIP，约 16px 见方）留出位置；
+    // 顺序从左到右：＋ 在左、－ 在右。高度比状态栏矮 1px、上下各留 1px 缝隙，避免压住边框。
+    const int zoomGripMargin = Scale(18);                       // 缩放手柄占的宽度 + 一点空隙
+    const int zoomButtonHeight = statusHeight - Scale(2);       // 按钮高
+    const int zoomButtonWidth  = Scale(28);                     // 按钮宽
+    int zoomButtonY = statusTop.y + (statusHeight - zoomButtonHeight) / 2;
+    if (zoomButtonY < statusTop.y)
+    {
+        zoomButtonY = statusTop.y;
+    }
+    const int zoomInX  = clientWidth - zoomGripMargin - zoomButtonWidth * 2;
+    const int zoomOutX = zoomInX + zoomButtonWidth;
+    placeWindow(m_zoomInButton.Handle(),  zoomInX,  zoomButtonY, zoomButtonWidth, zoomButtonHeight);
+    placeWindow(m_zoomOutButton.Handle(), zoomOutX, zoomButtonY, zoomButtonWidth, zoomButtonHeight);
+
     // ---- 导航按钮 ----
     int buttonY = tabBarHeight + (navHeight - buttonHeight) / 2;
     int cursorX = margin;
@@ -12092,6 +12166,10 @@ void MainWindow::UpdateNavigationState()
                                !IsRecycleBinPath() && !m_currentIsContainer;
     ::EnableWindow(m_newFolderButton.Handle(), canCreateHere ? TRUE : FALSE);
     ::EnableWindow(m_newFileButton.Handle(), canCreateHere ? TRUE : FALSE);
+
+    // 状态栏右端 ＋/－ 档位按钮：跟着当前视图档位刷新置灰状态
+    // （切目录/切标签后视图档位可能已变，这里兜底同步一次）
+    UpdateViewStepButtonsState();
 }
 
 // ----------------------------------------------------------------------------

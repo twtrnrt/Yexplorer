@@ -40,6 +40,8 @@ public:
         Gear,      // 齿轮（设置按钮，放在地址栏右边）
         NewFolder, // 新建文件夹（齿轮左边，点一下直接在当前目录建文件夹）
         NewFile,   // 新建文件（齿轮左边，点了弹出和右键一样的「新建」菜单）
+        ZoomIn,    // 放大档位（状态栏右端，等同 Ctrl+滚轮向上）
+        ZoomOut,   // 缩小档位（状态栏右端，等同 Ctrl+滚轮向下）
     };
 
     FlatButton() = default;
@@ -57,6 +59,10 @@ public:
     //   顶部工具栏上的按钮 → 设成工具条的 248 灰，这样不会有白底方块；
     //   地址栏里的计算机按钮 → 设成白色，和路径的白底连成一片。
     void SetBackgroundColor(COLORREF color);
+
+    // 设置悬停 / 按下的底色（可选；不设就用默认浅灰）。
+    // 状态栏上的按钮本身底色就是 240 灰，悬停色若还是 240 就看不出反馈，所以要单独给深一点。
+    void SetHoverColors(COLORREF hotColor, COLORREF pressedColor);
 
 private:
     LRESULT HandleMessage(HWND, UINT msg, WPARAM wParam, LPARAM lParam) override;
@@ -82,6 +88,8 @@ private:
 
     COLORREF m_backColor = RGB(248, 248, 248); // 按钮底色（默认跟顶部工具条一致）
     HBRUSH   m_backBrush = nullptr;            // 底色画刷（按需重建）
+    COLORREF m_hotColor     = RGB(240, 240, 240);  // 悬停底色（默认浅灰）
+    COLORREF m_pressedColor = RGB(219, 219, 219);  // 按下底色
 
     HICON    m_hStockIcon = nullptr;           // 系统自带的图标（只给 Computer 用）
 };
