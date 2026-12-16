@@ -10,6 +10,7 @@
 #include "core/Logger.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -638,6 +639,75 @@ std::wstring MakeUniquePath(const std::wstring& directory,
     return directory + L"\\" + baseName + L" (999)" + extension;
 }
 
+// ---------------------------------------------------------------------------
+// 拼一份最小的合法空白 PDF（A4 竖向单页，无任何内容）
+//
+// 结构就三个对象：
+//   1 号：目录（Catalog），指向页面树
+//   2 号：页面树（Pages），只有一页
+//   3 号：页面（Page），MediaBox 是 A4 的点数（595 × 842 pt）
+//
+// PDF 的 xref（交叉引用表）里必须写每个对象在文件里的字节偏移量，
+// 写错了阅读器就会报「文件已损坏」。所以这里不写死偏移量，而是边拼边记长度，
+// 最后按真实偏移量生成 xref。全文纯 ASCII，不需要处理编码。
+// ---------------------------------------------------------------------------
+std::string BuildBlankPdf()
+{
+    std::string pdf;
+    pdf.reserve(512);
+
+    // PDF 文件头（%PDF-版本号）加一个注释行；第二行高位字节注释可省略
+    pdf += "%PDF-1.4\n";
+
+    // 每个对象在文件中的起始字节偏移（下标 1 对应 1 号对象）
+    size_t offsets[4] = {0, 0, 0, 0};
+
+    // 1 号对象：目录（根节点），指向 2 号页面树
+    offsets[1] = pdf.size();
+    pdf += "1 0 obj\n"
+           "<< /Type /Catalog /Pages 2 0 R >>\n"
+           "endobj\n";
+
+    // 2 号对象：页面树，只有 3 号这一页
+    offsets[2] = pdf.size();
+    pdf += "2 0 obj\n"
+           "<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n"
+           "endobj\n";
+
+    // 3 号对象：页面本体，A4 竖向（595 × 842 点），没有内容流 = 纯空白页
+    offsets[3] = pdf.size();
+    pdf += "3 0 obj\n"
+           "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\n"
+           "endobj\n";
+
+    // 交叉引用表：记录 1~3 号对象各自的偏移量
+    // 每条固定 20 字节：10 位偏移量 + 空格 + 5 位代号 + 空格 + n/f + 空格 + 换行
+    const size_t xrefOffset = pdf.size();
+    pdf += "xref\n";
+    pdf += "0 4\n";
+    pdf += "0000000000 65535 f \n";   // 0 号是固定占位项（free）
+
+    char entry[32] = {};
+    for (int i = 1; i <= 3; ++i)
+    {
+        // 格式：偏移量补足 10 位，后跟 " 00000 n " 和换行（共 20 字节）
+        std::snprintf(entry, sizeof(entry), "%010llu 00000 n \n",
+                      static_cast<unsigned long long>(offsets[i]));
+        pdf += entry;
+    }
+
+    // 文件尾：trailer 指明根对象，startxref 指向交叉引用表的起始偏移
+    pdf += "trailer\n"
+           "<< /Size 4 /Root 1 0 R >>\n"
+           "startxref\n";
+    std::snprintf(entry, sizeof(entry), "%llu\n",
+                  static_cast<unsigned long long>(xrefOffset));
+    pdf += entry;
+    pdf += "%%EOF\n";
+
+    return pdf;
+}
+
 } // 匿名命名空间
 
 // ============================================================================
@@ -740,20 +810,26 @@ std::vector<ShellNewItem> EnumerateShellNew()
         items.push_back(std::move(item));
     }
 
-    // ---- 3.5 Windows 内置的两项「新建」----
+    // ---- 3.5 Windows 内置的几项「新建」----
     //
     // 资源管理器的「新建」里一直有「BMP 图像」和「文本文档」，但它们并不依赖
     // 注册表里的 ShellNew 键（这台机器上 .txt/.bmp 都没有 ShellNew 却照样显示）。
     // 注册表里没有登记时，我们自己补上，文字用系统菜单里的写法。
+    //
+    // 「PDF 文档」是我们自己加的内置项：点了不拉起任何外部程序，直接写一份
+    // 最小合法的空白 PDF（见 BuildBlankPdf）。它和 WPS 自己注册的「WPS PDF 文档」
+    // 是两项，排序仍走下面统一的按扩展名字母序，不做特殊处理。
     struct BuiltinNewItem
     {
         const wchar_t* extension;
         const wchar_t* displayName;
+        ShellNewKind   kind;
     };
 
     static const BuiltinNewItem kBuiltinNewItems[] = {
-        {L".bmp", L"BMP 图像"},
-        {L".txt", L"文本文档"},
+        {L".bmp", L"BMP 图像",  ShellNewKind::NullFile},
+        {L".txt", L"文本文档",  ShellNewKind::NullFile},
+        {L".pdf", L"PDF 文档",  ShellNewKind::BlankPdf},
     };
 
     for (const BuiltinNewItem& builtin : kBuiltinNewItems)
@@ -771,7 +847,7 @@ std::vector<ShellNewItem> EnumerateShellNew()
         if (!exists)
         {
             ShellNewItem item;
-            item.kind        = ShellNewKind::NullFile;
+            item.kind        = builtin.kind;
             item.menuKey     = builtin.extension;
             item.extension   = builtin.extension;
             item.displayName = builtin.displayName;
@@ -956,6 +1032,41 @@ bool CreateShellNewItem(const ShellNewItem& item,
         {
             error = L"复制模板文件失败（可能没有写入权限）。";
             Logger::Error(L"复制模板失败：" + item.templatePath + L" → " + target);
+            return false;
+        }
+
+        createdPath = target;
+        return true;
+    }
+
+    case ShellNewKind::BlankPdf:
+    {
+        // 内置「PDF 文档」：不拉起外部程序，直接写一份最小合法的空白 A4 PDF。
+        // 文件名照其他新建项一样是「新建 PDF 文档.pdf」，重名自动加 (2)、(3)…
+        const std::wstring target = MakeUniquePath(directory, NewItemBaseName(item), item.extension);
+        const std::string  content = BuildBlankPdf();
+
+        HANDLE file = ::CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            error = L"新建 PDF 文件失败（可能没有写入权限）。";
+            Logger::Error(L"新建 PDF 失败：" + target);
+            return false;
+        }
+
+        DWORD written = 0;
+        const BOOL ok = ::WriteFile(file, content.data(),
+                                    static_cast<DWORD>(content.size()), &written, nullptr);
+        ::CloseHandle(file);
+
+        // 写了一半（磁盘满等）不算成功：把残缺文件删掉，另给一句错误提示
+        if (!ok || written != static_cast<DWORD>(content.size()))
+        {
+            ::DeleteFileW(target.c_str());
+            error = L"写入 PDF 文件失败（磁盘空间可能不足）。";
+            Logger::Error(L"写入 PDF 失败：" + target);
             return false;
         }
 

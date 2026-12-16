@@ -41,6 +41,7 @@ enum class ShellNewKind
     NullFile,   // 建空文件（NullFile）
     FileName,   // 复制模板文件（FileName）
     Command,    // 交给外部程序自己建（Command，%1 = 目标目录）
+    BlankPdf,   // 内置项：由程序写一个最小合法的空白 PDF（A4 单页）
 };
 
 struct ShellNewItem
