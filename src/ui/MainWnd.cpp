@@ -11915,18 +11915,17 @@ void MainWindow::LayoutChildren()
     // ---- 状态栏右端的「列表 / 缩略图」两个按钮 ----
     // 叠在状态栏最右边，给右下角的缩放抓手（SBARS_SIZEGRIP，约 16px 见方）留出位置；
     // 顺序从左到右：列表图标（回到最小档）在左、缩略图图标（逐步放大）在右。
-    // 两个按钮之间留 2px 缝，悬停时各自是独立的圆角浅灰块，看着像一对软按钮而不是一整块。
+    // 两个按钮紧挨着排列，没有缝隙。
     const int zoomGripMargin = Scale(18);                       // 缩放手柄占的宽度 + 一点空隙
     const int zoomButtonHeight = statusHeight - Scale(2);       // 按钮高
     const int zoomButtonWidth  = Scale(26);                     // 按钮宽
-    const int zoomButtonGap    = Scale(2);                      // 两按钮之间的缝
     int zoomButtonY = statusTop.y + (statusHeight - zoomButtonHeight) / 2;
     if (zoomButtonY < statusTop.y)
     {
         zoomButtonY = statusTop.y;
     }
-    const int zoomOutX = clientWidth - zoomGripMargin - zoomButtonWidth * 2 - zoomButtonGap;
-    const int zoomInX  = zoomOutX + zoomButtonWidth + zoomButtonGap;
+    const int zoomOutX = clientWidth - zoomGripMargin - zoomButtonWidth * 2;
+    const int zoomInX  = zoomOutX + zoomButtonWidth;
     placeWindow(m_zoomOutButton.Handle(), zoomOutX, zoomButtonY, zoomButtonWidth, zoomButtonHeight);
     placeWindow(m_zoomInButton.Handle(),  zoomInX,  zoomButtonY, zoomButtonWidth, zoomButtonHeight);
 
