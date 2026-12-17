@@ -69,8 +69,8 @@ static const int kControlIdThisPc  = 1012;   // 计算机图标（去「此电�
 static const int kControlIdSettings = 1013;  // 设置（地址栏右端的齿轮）
 static const int kControlIdNewFolder = 1014; // 新建文件夹（齿轮左边）
 static const int kControlIdNewFile   = 1015; // 新建文件（齿轮左边，点了弹新建菜单）
-    static const int kControlIdZoomIn    = 1016; // 放大档位（状态栏右端，＋）
-    static const int kControlIdZoomOut   = 1017; // 缩小档位（状态栏右端，－）
+    static const int kControlIdZoomIn    = 1016; // 状态栏右端右侧：缩略图图标，逐步放大一档
+    static const int kControlIdZoomOut   = 1017; // 状态栏右端左侧：列表图标，一下回到最小档
 
 // 快捷键命令 ID（和控件 ID 分开编号，避免撞号）
 static const int kCommandCopy      = 3101;   // Ctrl+C
@@ -728,9 +728,12 @@ void AddPinnedItems(const std::vector<std::wstring>& sources);
     // 切换视图模式（modeIsUserChoice 为真表示是用户从菜单选的，之后不再自动改）
     void ApplyViewMode(FileListView::ViewMode mode, bool modeIsUserChoice);
 
-    // 按「视图档位链条」切一档：zoomIn=true 放大一档、false 缩小一档。
-    // 状态栏右端的 ＋/－ 按钮和 Ctrl+鼠标滚轮共用这一份逻辑，保证行为完全一致。
+    // 按「视图档位链条」放大一档：状态栏右边的缩略图按钮和 Ctrl+滚轮共用这一份逻辑。
     void StepViewZoom(bool zoomIn);
+
+    // 一下回到最小档（档位链条的第 0 档，也就是离开前那个组：详细/小图标/列表），
+    // 注意不是强制切到「详细列表」——状态栏左边的列表图标按钮调用它。
+    void StepViewToMinimum();
 
     // 刷新状态栏 ＋/－ 按钮的可用状态：到最大档（256）时 ＋ 置灰，到最左组时 － 置灰。
     void UpdateViewStepButtonsState();
@@ -821,8 +824,8 @@ private:
     FlatButton   m_settingsButton;     // 设置（齿轮，地址栏右端）
     FlatButton   m_newFolderButton;    // 新建文件夹（齿轮左边，直接建文件夹）
     FlatButton   m_newFileButton;      // 新建文件（齿轮左边，弹出「新建」菜单）
-    FlatButton   m_zoomInButton;       // 放大档位（状态栏右端，＋；等同 Ctrl+滚轮向上）
-    FlatButton   m_zoomOutButton;      // 缩小档位（状态栏右端，－；等同 Ctrl+滚轮向下）
+    FlatButton   m_zoomInButton;       // 缩略图图标（状态栏右端右侧，逐步放大一档；等同 Ctrl+滚轮向上）
+    FlatButton   m_zoomOutButton;      // 列表图标（状态栏右端左侧，一下回到最小档，不一定是详细列表）
     AddressBar   m_addressBar;         // 地址栏（分段可点击，比如 C: > Windows）
 
     HWND         m_hStatusBar     = nullptr;

@@ -33,8 +33,8 @@ const wchar_t* kGlyphPc      = L"\xE977";   // 计算机（系统图标取不到
 const wchar_t* kGlyphGear    = L"\xE713";   // 设置（齿轮）
 const wchar_t* kGlyphNewFolder = L"\xE8F4"; // 新建文件夹（带加号的文件夹）
 const wchar_t* kGlyphNewFile   = L"\xE7C3"; // 新建文件（空白页）
-const wchar_t* kGlyphZoomIn    = L"\xE8A3"; // 放大档位（带加号的放大镜）
-const wchar_t* kGlyphZoomOut   = L"\xE71F"; // 缩小档位（带减号的放大镜）
+const wchar_t* kGlyphZoomIn    = L"\xE8B9"; // 缩略图档位（图片/相册，表示逐档放大图标）
+const wchar_t* kGlyphViewList  = L"\xE8FD"; // 列表档位（横线列表，表示一下回到最小档）
 
 } // namespace
 
@@ -465,7 +465,7 @@ void FlatButton::DrawArrow(HDC hdc, const RECT& clientRect)
     case ArrowKind::NewFolder: glyph = kGlyphNewFolder; break;
     case ArrowKind::NewFile:   glyph = kGlyphNewFile;   break;
     case ArrowKind::ZoomIn:    glyph = kGlyphZoomIn;    break;
-    case ArrowKind::ZoomOut:   glyph = kGlyphZoomOut;   break;
+    case ArrowKind::ViewList:  glyph = kGlyphViewList;  break;
     }
 
     ::SetBkMode(hdc, TRANSPARENT);
@@ -474,7 +474,7 @@ void FlatButton::DrawArrow(HDC hdc, const RECT& clientRect)
     // 后退 / 前进 / 向上 / 刷新 / 放大缩小 用 14px 那套，看起来比原来小一成
     const bool  useSmall = (m_kind == ArrowKind::Back || m_kind == ArrowKind::Forward ||
                             m_kind == ArrowKind::Up   || m_kind == ArrowKind::Refresh ||
-                            m_kind == ArrowKind::ZoomIn || m_kind == ArrowKind::ZoomOut);
+                            m_kind == ArrowKind::ZoomIn || m_kind == ArrowKind::ViewList);
     HFONT       font     = (useSmall && m_hArrowFontSmall != nullptr) ? m_hArrowFontSmall : m_hArrowFont;
 
     HGDIOBJ oldFont = ::SelectObject(hdc, font);

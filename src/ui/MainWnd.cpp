@@ -929,17 +929,18 @@ void MainWindow::CreateChildControls()
     // 状态栏跟随系统视觉主题
     m_pasteBar.Attach(m_hWnd, m_hStatusBar);
 
-    // ---------------- 5.1 状态栏右端的 ＋ / － 档位按钮 ----------------
+    // ---------------- 5.1 状态栏右端两个视图按钮 ----------------
     // 两个按钮是主窗口的子控件，叠在状态栏右端（缩放手柄左侧）；因为创建得比状态栏晚，
-    // 自然压在状态栏上面（同级子窗口后创建的在上层），不需要额外调 z 序。
-    // 功能与 Ctrl+鼠标滚轮完全一致：＋ 放大一档、－ 缩小一档（见 StepViewZoom）。
+    // 自然压在状态栏上面（同级子窗口后创建的在上层），布局时还会再显式提到最上层兜底。
+    // 左边是列表图标（一下回到最小档，见 StepViewToMinimum），
+    // 右边是缩略图图标（逐档放大，见 StepViewZoom）。
     // 底色取系统按钮面灰色（跟状态栏一致），悬停/按下色比底色深一档，否则 240 悬停在 240 上看不出反馈。
     const COLORREF statusBgColor = ::GetSysColor(COLOR_BTNFACE);
     m_zoomInButton.Create(m_hWnd, kControlIdZoomIn, FlatButton::ArrowKind::ZoomIn, m_hInstance);
     m_zoomInButton.SetBackgroundColor(statusBgColor);
     m_zoomInButton.SetHoverColors(RGB(228, 228, 228), RGB(210, 210, 210));
 
-    m_zoomOutButton.Create(m_hWnd, kControlIdZoomOut, FlatButton::ArrowKind::ZoomOut, m_hInstance);
+    m_zoomOutButton.Create(m_hWnd, kControlIdZoomOut, FlatButton::ArrowKind::ViewList, m_hInstance);
     m_zoomOutButton.SetBackgroundColor(statusBgColor);
     m_zoomOutButton.SetHoverColors(RGB(228, 228, 228), RGB(210, 210, 210));
 
@@ -2973,12 +2974,12 @@ bool MainWindow::HandleCommandMessage(WPARAM wParam)
             ShowToolbarNewFileMenu();
             return true;
         case kControlIdZoomIn:
-            // 状态栏「＋」：和 Ctrl+滚轮向上一样放大一档（到 256 档时按钮已置灰点不动）
+            // 状态栏右侧「缩略图」按钮：和 Ctrl+滚轮向上一样逐档放大（到 256 档时按钮已置灰点不动）
             StepViewZoom(true);
             return true;
         case kControlIdZoomOut:
-            // 状态栏「－」：和 Ctrl+滚轮向下一样缩小一档（到最左组时按钮已置灰点不动）
-            StepViewZoom(false);
+            // 状态栏左侧「列表」按钮：一下回到最小档（第 0 档，恢复离开前的具体视图，不一定是详细列表）
+            StepViewToMinimum();
             return true;
         default:
             break;
@@ -9754,9 +9755,27 @@ void MainWindow::StepViewZoom(bool zoomIn)
 }
 
 // ----------------------------------------------------------------------------
-// 刷新状态栏 ＋/－ 按钮的可用状态
+// 一下回到最小档（状态栏左侧的列表图标按钮）
 //
-// 到最高档（step == 5，256）时 ＋ 置灰，到最左组（step == 0）时 － 置灰。
+// 「最小档」指档位链条的第 0 档，也就是平铺/大图之前那一组（详细 / 小图标 / 列表），
+// 具体回到组里哪一个，看 m_baseGroupMode（离开该组前用的是详细就回详细、用的是小图标就回小图标），
+// 不是强行切到「详细信息」。
+// 如果当前已经在最小档，则什么都不用做（此时左边按钮本身也是置灰的）。
+// ----------------------------------------------------------------------------
+void MainWindow::StepViewToMinimum()
+{
+    if (ViewStepIndex(m_viewMode) == 0)
+    {
+        return;
+    }
+
+    ApplyViewMode(m_baseGroupMode, true);
+}
+
+// ----------------------------------------------------------------------------
+// 刷新状态栏两个视图按钮的可用状态
+//
+// 到最高档（step == 5，256）时右边缩略图按钮置灰，到最左组（step == 0）时左边列表按钮置灰。
 // 按钮还没创建时（启动早期）直接跳过。
 // ----------------------------------------------------------------------------
 void MainWindow::UpdateViewStepButtonsState()
@@ -11893,9 +11912,9 @@ void MainWindow::LayoutChildren()
         deferredLayout = next;
     };
 
-    // ---- 状态栏右端的 － / ＋ 档位按钮 ----
+    // ---- 状态栏右端的「列表 / 缩略图」两个按钮 ----
     // 叠在状态栏最右边，给右下角的缩放抓手（SBARS_SIZEGRIP，约 16px 见方）留出位置；
-    // 顺序从左到右：－（缩小）在左、＋（放大）在右（和系统缩放条习惯一致）。
+    // 顺序从左到右：列表图标（回到最小档）在左、缩略图图标（逐步放大）在右。
     // 两个按钮之间留 2px 缝，悬停时各自是独立的圆角浅灰块，看着像一对软按钮而不是一整块。
     const int zoomGripMargin = Scale(18);                       // 缩放手柄占的宽度 + 一点空隙
     const int zoomButtonHeight = statusHeight - Scale(2);       // 按钮高
